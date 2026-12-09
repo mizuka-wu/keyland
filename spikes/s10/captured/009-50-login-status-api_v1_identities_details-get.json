@@ -1,0 +1,65 @@
+{
+ "seq": 223,
+ "mark": "50-login-status",
+ "t": "2026-12-08T01:58:33",
+ "elapsed_ms": 28.6,
+ "request": {
+  "method": "GET",
+  "path": "/api/v1/identities/details",
+  "query": {},
+  "raw_target": "/api/v1/identities/details",
+  "http_version": "HTTP/1.1",
+  "headers": {
+   "host": "127.0.0.1:18099",
+   "user-agent": "cli/0.45.19",
+   "accept": "application/json",
+   "authorization": {
+    "len": 898,
+    "prefix": "Bearer eyJ",
+    "redacted": true
+   },
+   "accept-encoding": "gzip"
+  },
+  "body": null,
+  "body_kind": null
+ },
+ "response": {
+  "status": 200,
+  "reason": "OK",
+  "headers": {
+   "cross-origin-opener-policy": "same-origin",
+   "cross-origin-resource-policy": "same-origin",
+   "origin-agent-cluster": "?1",
+   "referrer-policy": "no-referrer",
+   "strict-transport-security": "max-age=31536000; includeSubDomains",
+   "x-content-type-options": "nosniff",
+   "x-dns-prefetch-control": "off",
+   "x-download-options": "noopen",
+   "x-frame-options": "SAMEORIGIN",
+   "x-permitted-cross-domain-policies": "none",
+   "x-xss-protection": "0",
+   "access-control-allow-origin": "http://127.0.0.1:18081",
+   "access-control-allow-credentials": "true",
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"K78/wIRZianv7XS01rcFH7R4f/o=\"",
+   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+   "permissions-policy": "accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), serial=(), usb=(), xr-spatial-tracking=()",
+   "content-length": "118",
+   "date": "Mon, 07 Dec 2026 17:58:33 GMT",
+   "connection": "close"
+  },
+  "body": {
+   "identityDetails": {
+    "organization": {
+     "id": "89546b7c-71c7-43f3-bee0-6655a893b89b",
+     "name": "local",
+     "slug": "local-vdz-g"
+    }
+   }
+  },
+  "body_kind": "json",
+  "bytes": 118
+ },
+ "mangle": null,
+ "upstream_error": null
+}

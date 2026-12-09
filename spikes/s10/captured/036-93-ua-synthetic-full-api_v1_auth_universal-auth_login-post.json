@@ -1,0 +1,89 @@
+{
+ "seq": 246,
+ "mark": "93-ua-synthetic-full",
+ "t": "2026-12-08T02:47:38",
+ "elapsed_ms": 9.1,
+ "request": {
+  "method": "POST",
+  "path": "/api/v1/auth/universal-auth/login",
+  "query": {},
+  "raw_target": "/api/v1/auth/universal-auth/login",
+  "http_version": "HTTP/1.1",
+  "headers": {
+   "host": "127.0.0.1:18099",
+   "user-agent": "cli/0.45.19",
+   "content-length": "48",
+   "content-type": "application/json",
+   "accept-encoding": "gzip"
+  },
+  "body": {
+   "clientId": "s10-cid",
+   "clientSecret": "s10-csec"
+  },
+  "body_kind": "json"
+ },
+ "response": {
+  "status": 200,
+  "reason": "Unauthorized",
+  "headers": {
+   "cross-origin-opener-policy": "same-origin",
+   "cross-origin-resource-policy": "same-origin",
+   "origin-agent-cluster": "?1",
+   "referrer-policy": "no-referrer",
+   "strict-transport-security": "max-age=31536000; includeSubDomains",
+   "x-content-type-options": "nosniff",
+   "x-dns-prefetch-control": "off",
+   "x-download-options": "noopen",
+   "x-frame-options": "SAMEORIGIN",
+   "x-permitted-cross-domain-policies": "none",
+   "x-xss-protection": "0",
+   "access-control-allow-origin": "http://127.0.0.1:18081",
+   "access-control-allow-credentials": "true",
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"Ki/37Wngnm0ZT0FK87S4lO4q38A=\"",
+   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+   "permissions-policy": "accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), serial=(), usb=(), xr-spatial-tracking=()",
+   "content-length": "394",
+   "date": "Mon, 07 Dec 2026 18:47:38 GMT",
+   "connection": "close"
+  },
+  "body": {
+   "reqId": "req-fDEzHmqYV5QZL7",
+   "statusCode": 401,
+   "message": "Invalid credentials",
+   "error": "UnauthorizedError",
+   "identity": {
+    "id": "mi-s10",
+    "name": "s10 synthetic",
+    "clientId": "s10-cid",
+    "orgId": "org-1",
+    "environment": "dev",
+    "authMethod": "universal-auth",
+    "credentials": {
+     "type": "MACHINE_IDENTITY_ACCESS_TOKEN",
+     "token": "synthetic.jwt.value",
+     "expireAt": "2027-01-01T00:00:00.000Z"
+    }
+   }
+  },
+  "body_kind": "json",
+  "bytes": 394
+ },
+ "mangle": {
+  "dropped": [],
+  "drop_missed": [],
+  "set": [
+   "identity.id",
+   "identity.name",
+   "identity.clientId",
+   "identity.orgId",
+   "identity.environment",
+   "identity.authMethod",
+   "identity.credentials.type",
+   "identity.credentials.token",
+   "identity.credentials.expireAt"
+  ],
+  "status_override": 200
+ },
+ "upstream_error": null
+}

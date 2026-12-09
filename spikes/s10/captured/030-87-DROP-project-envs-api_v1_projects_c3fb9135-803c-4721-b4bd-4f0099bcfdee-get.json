@@ -1,0 +1,91 @@
+{
+ "seq": 240,
+ "mark": "87-DROP-project-envs",
+ "t": "2026-12-08T02:44:55",
+ "elapsed_ms": 11.4,
+ "request": {
+  "method": "GET",
+  "path": "/api/v1/projects/c3fb9135-803c-4721-b4bd-4f0099bcfdee",
+  "query": {},
+  "raw_target": "/api/v1/projects/c3fb9135-803c-4721-b4bd-4f0099bcfdee",
+  "http_version": "HTTP/1.1",
+  "headers": {
+   "host": "127.0.0.1:18099",
+   "user-agent": "cli/0.45.19",
+   "authorization": {
+    "len": 898,
+    "prefix": "Bearer eyJ",
+    "redacted": true
+   },
+   "accept-encoding": "gzip"
+  },
+  "body": null,
+  "body_kind": null
+ },
+ "response": {
+  "status": 200,
+  "reason": "OK",
+  "headers": {
+   "cross-origin-opener-policy": "same-origin",
+   "cross-origin-resource-policy": "same-origin",
+   "origin-agent-cluster": "?1",
+   "referrer-policy": "no-referrer",
+   "strict-transport-security": "max-age=31536000; includeSubDomains",
+   "x-content-type-options": "nosniff",
+   "x-dns-prefetch-control": "off",
+   "x-download-options": "noopen",
+   "x-frame-options": "SAMEORIGIN",
+   "x-permitted-cross-domain-policies": "none",
+   "x-xss-protection": "0",
+   "access-control-allow-origin": "http://127.0.0.1:18081",
+   "access-control-allow-credentials": "true",
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"bmtFQcDxJS2uu7vnu/KjTphtwzQ=\"",
+   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+   "permissions-policy": "accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), serial=(), usb=(), xr-spatial-tracking=()",
+   "content-length": "847",
+   "date": "Mon, 07 Dec 2026 18:44:55 GMT",
+   "connection": "close"
+  },
+  "body": {
+   "project": {
+    "id": "c3fb9135-803c-4721-b4bd-4f0099bcfdee",
+    "name": "s4 spike",
+    "description": "s4 spike",
+    "type": "secret-manager",
+    "defaultProduct": null,
+    "slug": "s4spike",
+    "autoCapitalization": false,
+    "orgId": "89546b7c-71c7-43f3-bee0-6655a893b89b",
+    "createdAt": "2026-12-07T02:37:09.866Z",
+    "updatedAt": "2026-12-07T02:37:09.968Z",
+    "version": 3,
+    "upgradeStatus": null,
+    "pitVersionLimit": 10,
+    "kmsCertificateKeyId": null,
+    "kmsSecretManagerKeyId": "2f1f7e9d-f027-4e3b-a17d-e0814556e240",
+    "auditLogsRetentionDays": null,
+    "hasDeleteProtection": false,
+    "secretSharing": true,
+    "showSnapshotsLegacy": false,
+    "secretDetectionIgnoreValues": null,
+    "enforceEncryptedSecretManagerSecretMetadata": null,
+    "secretBlindIndexEnabled": true,
+    "isLegacyAdditionalPrivilegesEnabled": false,
+    "_id": "c3fb9135-803c-4721-b4bd-4f0099bcfdee",
+    "deletedEnvironments": []
+   }
+  },
+  "body_kind": "json",
+  "bytes": 847
+ },
+ "mangle": {
+  "dropped": [
+   "project.environments"
+  ],
+  "drop_missed": [],
+  "set": [],
+  "status_override": null
+ },
+ "upstream_error": null
+}

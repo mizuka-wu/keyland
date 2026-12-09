@@ -1,0 +1,234 @@
+{
+ "seq": 203,
+ "mark": "40-init",
+ "t": "2026-12-08T01:44:50",
+ "elapsed_ms": 6.3,
+ "request": {
+  "method": "GET",
+  "path": "/api/v1/admin/config",
+  "query": {},
+  "raw_target": "/api/v1/admin/config",
+  "http_version": "HTTP/1.1",
+  "headers": {
+   "host": "127.0.0.1:18099",
+   "connection": "keep-alive",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "accept": "application/json, text/plain, */*",
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-mobile": "?0",
+   "sec-fetch-site": "same-origin",
+   "sec-fetch-mode": "cors",
+   "sec-fetch-dest": "empty",
+   "accept-encoding": "gzip, deflate, br, zstd",
+   "accept-language": "zh-CN,zh;q=0.9,en;q=0.8,la;q=0.7,zh-TW;q=0.6",
+   "cookie": {
+    "len": 92,
+    "prefix": "_ga=GA1.1.",
+    "redacted": true
+   }
+  },
+  "body": null,
+  "body_kind": null
+ },
+ "response": {
+  "status": 200,
+  "reason": "OK",
+  "headers": {
+   "cross-origin-opener-policy": "same-origin",
+   "cross-origin-resource-policy": "same-origin",
+   "origin-agent-cluster": "?1",
+   "referrer-policy": "no-referrer",
+   "strict-transport-security": "max-age=31536000; includeSubDomains",
+   "x-content-type-options": "nosniff",
+   "x-dns-prefetch-control": "off",
+   "x-download-options": "noopen",
+   "x-frame-options": "SAMEORIGIN",
+   "x-permitted-cross-domain-policies": "none",
+   "x-xss-protection": "0",
+   "access-control-allow-origin": "http://127.0.0.1:18081",
+   "access-control-allow-credentials": "true",
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"SqGN3rlXUMw5YhdaxwWwWhbeND0=\"",
+   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+   "permissions-policy": "accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), serial=(), usb=(), xr-spatial-tracking=()",
+   "content-length": "3379",
+   "date": "Mon, 07 Dec 2026 17:44:50 GMT",
+   "connection": "close"
+  },
+  "body": {
+   "config": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "initialized": true,
+    "allowSignUp": false,
+    "allowedSignUpDomain": null,
+    "defaultAuthOrgId": null,
+    "enabledLoginMethods": null,
+    "authConsentContent": null,
+    "pageFrameContent": null,
+    "allowedStorageHostnames": null,
+    "latestAvailableVersion": null,
+    "isPublicSecretSharingDisabled": false,
+    "isClickhouseAuditLogEnabled": false,
+    "isInstanceSetupTokenRequired": false,
+    "maxSecretsPerBatchRequest": null,
+    "defaultAuthOrgSlug": null,
+    "defaultAuthOrgAuthEnforced": null,
+    "defaultAuthOrgAuthMethod": null,
+    "passwordPolicy": {
+     "requirements": [
+      {
+       "code": "minimumLength",
+       "message": "At least 14 characters",
+       "validationMessage": "Password must contain at least 14 characters",
+       "isPrimary": true,
+       "patterns": [
+        "^[\\s\\S]{14,}$"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "maximumLength",
+       "message": "At most 100 characters",
+       "validationMessage": "Password must contain at most 100 characters",
+       "isPrimary": false,
+       "patterns": [
+        "^[\\s\\S]{0,100}$"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "letter",
+       "message": "At least 1 letter",
+       "validationMessage": "Password must contain at least 1 letter",
+       "isPrimary": true,
+       "patterns": [
+        "\\p{L}"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "numberOrSpecial",
+       "message": "At least 1 number or special character",
+       "validationMessage": "Password must contain at least 1 number or special character",
+       "isPrimary": true,
+       "patterns": [
+        "[\\d!@#$%^&*(),.?\":{}|<>]|[^\\p{L}\\p{N}\\s]"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "repeatedCharacters",
+       "message": "No more than 3 repeated consecutive characters",
+       "validationMessage": "Password cannot contain more than 3 repeated consecutive characters",
+       "isPrimary": false,
+       "patterns": [
+        "\\s{4,}"
+       ],
+       "maxConsecutiveCharacters": 3,
+       "shouldMatch": false
+      },
+      {
+       "code": "escapeCharacters",
+       "message": "No escape characters",
+       "validationMessage": "Password cannot contain escape characters",
+       "isPrimary": false,
+       "patterns": [
+        "[\\n\\t\\r\\\\]"
+       ],
+       "shouldMatch": false
+      }
+     ]
+    },
+    "pkcs12PasswordPolicy": {
+     "requirements": [
+      {
+       "code": "minimumLength",
+       "message": "At least 14 characters",
+       "validationMessage": "Password must contain at least 14 characters",
+       "isPrimary": true,
+       "patterns": [
+        "^[\\s\\S]{14,}$"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "maximumLength",
+       "message": "At most 100 characters",
+       "validationMessage": "Password must contain at most 100 characters",
+       "isPrimary": false,
+       "patterns": [
+        "^[\\s\\S]{0,100}$"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "letter",
+       "message": "At least 1 letter",
+       "validationMessage": "Password must contain at least 1 letter",
+       "isPrimary": true,
+       "patterns": [
+        "\\p{L}"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "number",
+       "message": "At least 1 number",
+       "validationMessage": "Password must contain at least 1 number",
+       "isPrimary": true,
+       "patterns": [
+        "\\p{N}"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "special",
+       "message": "At least 1 special character",
+       "validationMessage": "Password must contain at least 1 special character",
+       "isPrimary": true,
+       "patterns": [
+        "[^\\p{L}\\p{N}\\s]"
+       ],
+       "flags": "u",
+       "shouldMatch": true
+      },
+      {
+       "code": "repeatedCharacters",
+       "message": "No more than 3 repeated consecutive characters",
+       "validationMessage": "Password cannot contain more than 3 repeated consecutive characters",
+       "isPrimary": false,
+       "patterns": [
+        "\\s{4,}"
+       ],
+       "maxConsecutiveCharacters": 3,
+       "shouldMatch": false
+      },
+      {
+       "code": "escapeCharacters",
+       "message": "No escape characters",
+       "validationMessage": "Password cannot contain escape characters",
+       "isPrimary": false,
+       "patterns": [
+        "[\\n\\t\\r\\\\]"
+       ],
+       "shouldMatch": false
+      }
+     ]
+    }
+   }
+  },
+  "body_kind": "json",
+  "bytes": 3379
+ },
+ "mangle": null,
+ "upstream_error": null
+}

@@ -31,6 +31,8 @@
 Package.resolved
 .build/
 work/
+tmp/
+state_fp.txt
 data/
 db_data/
 state/

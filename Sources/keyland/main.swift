@@ -1,0 +1,715 @@
+import Foundation
+import KeylandCore
+
+// keyland CLI。M0 形态：短命令直接开库干活（agent / HTTP 兼容层是 M2 的事）。
+// 进程一进来就把 umask 设成 0077：vault.db、-wal、-shm、导出文件都不该给别人读。
+umask(0o077)
+
+func fail(_ msg: String) -> Never {
+    FileHandle.standardError.write(Data("keyland: \(msg)\n".utf8))
+    exit(2)
+}
+
+func note(_ msg: String) {
+    FileHandle.standardError.write(Data("keyland: \(msg)\n".utf8))
+}
+
+func out(_ s: String) {
+    FileHandle.standardOutput.write(Data((s + "\n").utf8))
+}
+
+let boolFlags: Set<String> = ["stdin", "help", "strip-trailing-newline", "force", "ssh-add", "ssh-add-plain",
+                              "print-env", "rotate"]
+
+struct ParsedArgs {
+    var positional: [String] = []
+    var flags: [String: String] = [:]
+    var bools: Set<String> = []
+
+    func flag(_ name: String) -> String? { flags[name] }
+    func bool(_ name: String) -> Bool { bools.contains(name) }
+    func need(_ index: Int, _ what: String) -> String {
+        guard positional.count > index else { fail("缺参数：\(what)") }
+        return positional[index]
+    }
+}
+
+func parseArgs(_ args: [String]) -> ParsedArgs {
+    var p = ParsedArgs()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        if a == "--" {
+            p.positional.append(contentsOf: args.suffix(from: i + 1))
+            break
+        }
+        if a.hasPrefix("--") {
+            let body = String(a.dropFirst(2))
+            if let eq = body.firstIndex(of: "=") {
+                p.flags[String(body[..<eq])] = String(body[body.index(after: eq)...])
+                i += 1
+                continue
+            }
+            if boolFlags.contains(body) {
+                p.bools.insert(body)
+                i += 1
+                continue
+            }
+            if i + 1 < args.count, !args[i + 1].hasPrefix("--") {
+                p.flags[body] = args[i + 1]
+                i += 2
+                continue
+            }
+            p.bools.insert(body)
+            i += 1
+            continue
+        }
+        p.positional.append(a)
+        i += 1
+    }
+    return p
+}
+
+func parseDate(_ s: String) -> Int? {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = TimeZone(identifier: "UTC")
+    f.dateFormat = "yyyy-MM-dd"
+    guard let d = f.date(from: s) else { return nil }
+    return Int(d.timeIntervalSince1970)
+}
+
+func iso(_ ts: Int) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+}
+
+func readValue(_ p: ParsedArgs) -> Data {
+    var data: Data
+    if let envName = p.flag("value-from-env") {
+        guard let v = ProcessInfo.processInfo.environment[envName] else {
+            fail("环境变量 \(envName) 没设")
+        }
+        data = Data(v.utf8)
+    } else if let path = p.flag("value-from-file") {
+        let expanded = (path as NSString).expandingTildeInPath
+        guard let d = FileManager.default.contents(atPath: expanded) else {
+            fail("读不到文件 \(expanded)")
+        }
+        data = d
+    } else if p.bool("stdin") {
+        data = FileHandle.standardInput.readDataToEndOfFile()
+        if data.isEmpty { fail("stdin 空；用 printf 'xxx' | keyland add … （echo 会带换行，需要就去掉）") }
+    } else {
+        fail("得给值：--value-from-env NAME / --value-from-file PATH / --stdin。故意不提供 --value，值不该进 argv")
+    }
+    if p.bool("strip-trailing-newline"), data.last == 0x0a {
+        data.removeLast()
+    }
+    return data
+}
+
+/// 口令只能从 env / 文件 / stdin / 交互输入进来 —— 故意不提供 `--passphrase`，
+/// 口令进 argv 就等于进 `ps` 和其他人的 /proc。
+func readSecretFromArgs(_ p: ParsedArgs, noun: String) -> String {
+    if let envName = p.flag("\(noun)-from-env") {
+        guard let v = ProcessInfo.processInfo.environment[envName], !v.isEmpty else {
+            fail("环境变量 \(envName) 没设或为空")
+        }
+        return v
+    }
+    if let path = p.flag("\(noun)-from-file") {
+        let expanded = (path as NSString).expandingTildeInPath
+        guard let d = FileManager.default.contents(atPath: expanded) else { fail("读不到 \(expanded)") }
+        var data = d
+        if data.last == 0x0a { data.removeLast() }   // echo 造的文件都带换行
+        return String(decoding: data, as: UTF8.self)
+    }
+    if p.bool("stdin") {
+        let d = FileHandle.standardInput.readDataToEndOfFile()
+        if d.isEmpty { fail("stdin 空；printf 'xxx' | keyland … ") }
+        var data = d
+        if data.last == 0x0a { data.removeLast() }
+        return String(decoding: data, as: UTF8.self)
+    }
+    if let s = Util.readSecret(prompt: "\(noun)（不回显）：") { return s }
+    fail("得给口令：--\(noun)-from-env V / --\(noun)-from-file P / --stdin，或者在终端里直接敲（不进 argv）")
+}
+
+/// ssh.sock 的状态只能问正在跑的 agent（内存里 unlock 过什么只有它知道）
+func printSSHStatus() {
+    guard AgentService.probeUNIX(paths.sshSocketURL.path) else {
+        if FileManager.default.fileExists(atPath: paths.sshSocketURL.path) {
+            out("ssh     socket 是残骸（agent 没在听）")
+        }
+        return
+    }
+    out("ssh     在听 \(paths.sshSocketURL.path)")
+    // 身份状态在自家面（agent.sock）上问；ssh.sock 只会说 agent 协议
+    do {
+        let reply = try UDSClient.request(socketPath: paths.agentSocketURL.path, method: "GET",
+                                         path: "/v1/ssh/identities")
+        guard reply.status == 200 else {
+            out("        问不到身份：agent 说（\(reply.status)）\(reply.message)")
+            return
+        }
+        let v = try JSON.parse(reply.body)
+        var rows: [[String]] = [["条目", "指纹", "状态"]]
+        for r in v["identities"]?.arrayValue ?? [] {
+            let proj = r["project"]?.stringValue ?? "?"
+            let env = r["environment"]?.stringValue ?? "?"
+            let nm = r["name"]?.stringValue ?? "?"
+            let fp = r["fingerprint"]?.stringValue ?? "?"
+            let state = (r["usable"]?.boolValue ?? false) ? "可签" : (r["reason"]?.stringValue ?? "不能签")
+            rows.append(["\(proj)/\(env)/\(nm)", fp, state])
+        }
+        if rows.count > 1 { out(columnar(rows)) }
+        if let n = v["ephemeral"]?.intValue, n > 0 { out("        另有 \(n) 条 ssh-add 临时加的（不落库）") }
+    } catch {
+        out("        问不到身份：\(error)")
+    }
+}
+
+func columnar(_ rows: [[String]]) -> String {
+    guard let first = rows.first else { return "" }
+    var widths = [Int](repeating: 0, count: first.count)
+    for r in rows {
+        for (i, c) in r.enumerated() where i < widths.count {
+            widths[i] = max(widths[i], c.count)
+        }
+    }
+    return rows.map { r in
+        zip(r, widths).enumerated().map { i, pair in
+            i == widths.count - 1 ? pair.0 : pair.0.padding(toLength: pair.1, withPad: " ", startingAt: 0)
+        }.joined(separator: "  ")
+    }.joined(separator: "\n")
+}
+
+func positionalName(fallbackHint: String) -> String {
+    if let n = args.flag("name") { return n }
+    if args.positional.count > 1 { return args.positional[1] }
+    fail("缺 --name（\(fallbackHint)）")
+}
+
+func requiredFlag(_ name: String, _ why: String) -> String {
+    if let v = args.flag(name) { return v }
+    fail("缺 --\(name)：\(why)")
+}
+
+@discardableResult
+func runTool(_ path: String, _ arguments: [String]) -> (rc: Int32, out: String, err: String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = arguments
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    p.standardOutput = outPipe
+    p.standardError = errPipe
+    do {
+        try p.run()
+    } catch {
+        return (-1, "", "\(path) 起不来：\(error.localizedDescription)")
+    }
+    p.waitUntilExit()
+    let od = outPipe.fileHandleForReading.readDataToEndOfFile()
+    let ed = errPipe.fileHandleForReading.readDataToEndOfFile()
+    return (p.terminationStatus, String(decoding: od, as: UTF8.self), String(decoding: ed, as: UTF8.self))
+}
+
+let helpText = """
+keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
+
+  keyland init                                  建库 + KEK（默认进 Keychain）+ default 项目
+  keyland status                                库在哪、KEK 在哪、有多少条
+  keyland project add SLUG [--name 名字]         建项目
+  keyland project ls                            列项目
+  keyland add NAME --project SLUG [--kind token|ssh_key|secret]
+                    (--value-from-env V | --value-from-file P | --stdin)
+                    [--hint 指纹] [--expires YYYY-MM-DD] [--strip-trailing-newline]
+                    --kind ssh_key 会当场解析私钥并自动记 SHA256 指纹（推不出就警告）
+  keyland ls [--project SLUG] [--env ENV] [--kind K]   列条目（不解密，只显示指纹/长度）
+  keyland add NAME --env ENV                     存进某个环境（默认 dev）
+  keyland get NAME [--project SLUG] [--env ENV] [--out PATH] 取明文（stdout 原样字节，不加换行）
+  keyland rm NAME [--project SLUG] [--kind K]   删
+  keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
+  keyland verify ssh --name NAME --pub PATH     拿 OpenSSH 自己算的公钥对指纹
+  keyland audit [--limit N]                     谁在什么时候取过什么
+  keyland serve [--port N]                       前台起 agent：127.0.0.1 上的 Infisical 兼容只读面 + agent.sock + ssh.sock
+  keyland url [--print-env]                      agent 地址（--print-env 连 export 行一起打，能直接 eval）
+  keyland token [--rotate]                       HTTP bearer
+  keyland agent install|uninstall|status          开机自启（~/Library/LaunchAgents/com.keyland.agent.plist）
+  keyland ssh-sock [--print-env]                 OpenSSH agent 的 socket 路径（eval 那行能直接设 SSH_AUTH_SOCK）
+  keyland unlock NAME [--project SLUG] [--env ENV] [--ttl 秒]
+                    (--passphrase-from-env V | --passphrase-from-file P | --stdin | 交互输入)
+                                                 有口令的 ssh key 得先解锁，agent 才会把它列给 ssh
+  keyland lock NAME [--project SLUG] [--env ENV]  立刻收回内存里的签名材料
+
+当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
+  keyland serve &                                 # 或 keyland agent install
+  eval "$(keyland ssh-sock --print-env)"          # 设 SSH_AUTH_SOCK
+  ssh-add -l                                      # 看 agent 里有哪些身份
+  ssh -T git@localhost                            # 签名走 agent，~/.ssh 里不落私钥
+  有口令的 key 默认不出现：keyland unlock NAME 之后才会被列出来
+
+接官方 infisical CLI（0.45.19 实测，只读）：
+  keyland serve &
+  eval "$(keyland url --print-env)"
+  infisical secrets-manager secrets export --domain=$INFISICAL_URL_NO_UPDATE --projectId=default --env=dev --format=json
+  infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=default --env=dev -- printenv GITHUB_TOKEN
+  注意 -o 是"输出到文件"，--format 才是格式
+  keyland version
+
+环境变量：KEYLAND_HOME 换数据目录；KEYLAND_INSECURE_KEK_FILE 把 KEK 存文件（仅开发）。
+"""
+
+let argv = Array(CommandLine.arguments.dropFirst())
+let command = argv.first ?? "help"
+let args = parseArgs(Array(argv.dropFirst()))
+let paths = VaultPaths.resolve()
+let keyProvider = KeyProviders.fromEnvironment(dataDir: paths.dir)
+let bearerProvider = Bearers.fromEnvironment(dataDir: paths.dir)
+if let w = keyProvider.warning { note("警告：\(w)") }
+
+func openVault() -> Vault {
+    if command != "init", command != "status", !paths.isInitialized {
+        fail("\(paths.dir.path) 还没建库，先跑：keyland init")
+    }
+    do {
+        return try Vault(paths: paths, keys: keyProvider, bearers: bearerProvider)
+    } catch let e as KeylandError {
+        fail(e.message)
+    } catch {
+        fail("\(error)")
+    }
+}
+
+let projectSlug = args.flag("project") ?? "default"
+
+/// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
+func dispatch() throws {
+    // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
+    let maxPositional = ["export": 2, "verify": 2, "project": 2][command] ?? 1
+    if args.positional.count > maxPositional {
+        fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
+    }
+
+    switch command {
+    case "help", "-h", "--help":
+        out(helpText)
+
+    case "version", "--version":
+        out("keyland \(AgentRouter.version) (schema \(Vault.schemaVersion), M3)")
+
+    case "init":
+        let vault = openVault()
+        do {
+            try vault.ensureKEK()
+        } catch let e as KeylandError {
+            fail("KEK 没能落到 \(vault.kekSource)：\(e.message)")
+        } catch {
+            fail("KEK 没能落到 \(vault.kekSource)：\(error)")
+        }
+        if (try? vault.ensureProject(slug: "default")) == nil {
+            fail("建 default 项目失败（库能打开但写不进去？）")
+        }
+        // bearer 是 HTTP 面的唯一凭据，init 就建好，省得用户第一次 serve 时才发现没钥匙串权限
+        do {
+            _ = try vault.ensureAPIBearer()
+        } catch let e as KeylandError {
+            fail("API bearer 存不进钥匙串：\(e.message)")
+        } catch {
+            fail("API bearer 存不进钥匙串：\(error)")
+        }
+        out("数据目录 \(paths.dir.path)")
+        out("库      \(paths.dbPath)")
+        out("KEK     \(vault.kekSource)")
+        out("bearer  \(vault.bearerSource)（HTTP 面的凭据，keyland token 看）")
+        out("install \(vault.installId ?? "?")")
+        out("下一步：printf 'ghp_xxx' | keyland add GITHUB_TOKEN --stdin；keyland serve")
+
+    case "status":
+        let vault = openVault()
+        out("数据目录 \(paths.dir.path)  （\(paths.isInitialized ? "已建库" : "未建库")）")
+        out("KEK     \(vault.kekSource)")
+        out("install \(vault.installId ?? "?")")
+        out("条目    \(try vault.itemCount())")
+        for row in try vault.countsByKind() { out("  \(row.kind)  \(row.count)") }
+        var envs: [String] = []
+        for row in try vault.countsByEnvironment() { envs.append("\(row.environment)=\(row.count)") }
+        if !envs.isEmpty { out("环境    \(envs.joined(separator: " "))") }
+        if let port = (try? vault.agentPort()) ?? nil, AgentService.probeTCP(port: port) {
+            out("agent   在跑 http://127.0.0.1:\(port)（UDS \(paths.agentSocketURL.path)）")
+        } else if let port = (try? vault.agentPort()) ?? nil {
+            out("agent   没在跑（port 文件还写着 \(port)，是残骸）")
+        } else {
+            out("agent   没在跑（keyland serve）")
+        }
+        printSSHStatus()
+
+    case "serve", "agent":
+        // keyland agent serve / keyland serve —— 前台常驻，Ctrl-C 收
+        let sub = command == "agent" ? (args.positional.first ?? "serve") : "serve"
+        if sub != "serve" {
+            do {
+                switch sub {
+                case "status":
+                    out(try LaunchAgent.status(paths: paths))
+                case "install":
+                    // launchd 起的进程 cwd/HOME 都不一样，路径必须写死成现在这个
+                    let exe = args.flag("executable") ?? CommandLine.arguments[0]
+                    // launchd 起的进程看不到你的 shell env，KEK/bearer 的来源必须原样带过去，
+                    // 不然装完的 agent 会去开一个空 Keychain
+                    var env: [String: String] = [:]
+                    for key in ["KEYLAND_HOME", "KEYLAND_INSECURE_KEK_FILE"] {
+                        if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { env[key] = v }
+                    }
+                    out(try LaunchAgent.install(paths: paths, executable: exe, environment: env))
+                case "uninstall":
+                    out(try LaunchAgent.uninstall(paths: paths))
+                default:
+                    fail("agent 子命令不认识：\(sub)（serve / install / uninstall / status）")
+                }
+            } catch let e as LaunchAgent.Error {
+                fail(e.message)
+            } catch let e as KeylandError {
+                fail(e.message)
+            }
+            break
+        }
+        let vault = openVault()
+        let bearer: String
+        do {
+            bearer = try vault.ensureAPIBearer()
+        } catch let e as KeylandError {
+            fail("API bearer 拿不到：\(e.message)（跑一次 keyland init）")
+        } catch {
+            fail("API bearer 拿不到：\(error)")
+        }
+        let port = UInt16(args.flag("port") ?? "0") ?? 0
+        guard args.flag("port") == nil || port != 0 else { fail("--port 得是 1-65535") }
+
+        // 同一数据目录只允许一个 agent；flock 挂在 fd 上，进程死了锁自己没
+        let lockFD = open(paths.lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lockFD >= 0 else { fail("开 \(paths.lockURL.path) 失败：\(String(cString: strerror(errno)))") }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.lockURL.path)
+        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+            fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）；先 keyland agent status")
+        }
+        do { try paths.ensure() } catch let e as KeylandError { fail(e.message) }
+
+        // 钥匙环是 ssh.sock 与自家面共用的：解锁一次，两边都看得见
+        let keyring = VaultKeyring(vault: vault)
+        keyring.onNote = { note($0) }
+        let router = AgentRouter(vault: vault, bearer: bearer, keyring: keyring)
+        let config = AgentService.Config(port: port, socketPath: paths.agentSocketURL.path,
+                                         portFilePath: paths.portURL.path, lockPath: paths.lockURL.path,
+                                         sshSocketPath: paths.sshSocketURL.path)
+        let service: AgentService
+        do {
+            service = try AgentService(router: router, config: config, keyring: keyring)
+        } catch let e as KeylandError {
+            fail(e.message)
+        } catch {
+            fail("起监听失败：\(error)")
+        }
+        service.onLog = { note($0) }
+        out("keyland agent 起在 http://127.0.0.1:\(service.boundPort)（UDS \(paths.agentSocketURL.path)）")
+        out("Infisical 兼容面：--domain http://127.0.0.1:\(service.boundPort) + INFISICAL_TOKEN=keyland token")
+        out("OpenSSH agent：eval \"$(keyland ssh-sock --print-env)\"  （只签 ed25519；带口令的先 keyland unlock）")
+        out("Ctrl-C 停")
+        // Ctrl-C / kill / launchd bootout 都得走 stop()：撤 socket 与 port 文件，别留下没人听的 socket
+        service.handleSignals()
+        service.run()
+        service.stop() // 可能是信号线程先起的头，这里等它把 socket 与 port 文件收干净
+        out("停了")
+
+    case "url":
+        let vault = openVault()
+        // port 文件可能是残骸（agent 被 kill -9），所以必须探活再报地址
+        guard let port = (try? vault.agentPort()) ?? nil, port > 0 else {
+            out("(agent 没在跑：keyland serve)")
+            break
+        }
+        if AgentService.probeTCP(port: port) {
+            out("http://127.0.0.1:\(port)")
+            if args.bool("print-env") {
+                guard let bearer = try? vault.apiBearer(), bearer.isEmpty == false else {
+                    fail("port 文件说 agent 在 \(port)，但钥匙串里没有 bearer（跑 keyland init）")
+                }
+                out("export INFISICAL_URL_NO_UPDATE=http://127.0.0.1:\(port)/api")
+                out("export INFISICAL_TOKEN=\(bearer)")
+            }
+        } else {
+            out("(port 文件说该在 127.0.0.1:\(port)，但连不上 —— agent 掉了，那是残骸)")
+        }
+
+    case "token":
+        let vault = openVault()
+        do {
+            let bearer: String
+            if args.bool("rotate") {
+                bearer = try vault.rotateAPIBearer()
+                note("换了把新的 bearer；老的立刻失效，正在跑的 agent 要重启才认新的")
+            } else if let existing = try vault.apiBearer() {
+                bearer = existing
+            } else {
+                fail("还没有 bearer：跑 keyland init，或 keyland token --rotate 现生成一把")
+            }
+            out(bearer)
+        } catch let e as KeylandError {
+            fail(e.message)
+        }
+
+    case "project":
+        let sub = args.need(0, "project 子命令：add / ls")
+        let vault = openVault()
+        switch sub {
+        case "add":
+            let slug = args.need(1, "SLUG")
+            let p = try vault.ensureProject(slug: slug, name: args.flag("name"))
+            out("\(p.slug)\t\(p.name)\t\(p.id)")
+        case "ls":
+            let ps = try vault.allProjects()
+            let rows: [[String]] = [["SLUG", "NAME", "ID"]] + ps.map { [$0.slug, $0.name, $0.id] }
+            out(columnar(rows))
+        default:
+            fail("project 子命令不认识：\(sub)")
+        }
+
+    case "add":
+        let name = args.need(0, "条目名")
+        let kindRaw = args.flag("kind") ?? "token"
+        guard let kind = ItemKind(rawValue: kindRaw) else {
+            fail("kind 只能是 \(ItemKind.allCases.map { $0.rawValue }.joined(separator: "/"))")
+        }
+        let value = readValue(args)
+        var hint = args.flag("hint")
+        if kind == .sshKey {
+            let parsed: ParsedSSHKey
+            do {
+                parsed = try SSHKey.parsePrivate(value)
+            } catch let e as KeylandError {
+                fail(e.message)
+            } catch {
+                fail("私钥解析失败：\(error)")
+            }
+            if parsed.format == .pem {
+                note("警告：老式 PEM 私钥，离线推不出公钥指纹；存下后用 keyland verify ssh --pub 对一下")
+            } else if parsed.isEncrypted {
+                note("提示：这把 key 自带口令（\(parsed.kdfName)/\(parsed.cipherName)），agent 默认不把它列给 ssh；要用就跑 keyland unlock \(name)")
+            }
+            if hint == nil { hint = parsed.fingerprint }
+            out("私钥：\(parsed.keyType ?? "类型未知") \(parsed.format.rawValue) \(parsed.isEncrypted ? "带口令 " : "")\(hint ?? "无指纹")")
+        }
+        let vault = openVault()
+        var expires: Int?
+        if let e = args.flag("expires") {
+            guard let ts = parseDate(e) else { fail("--expires 要 YYYY-MM-DD，例 2027-01-31") }
+            expires = ts
+        }
+        let environment = args.flag("env") ?? Environment.default
+        guard Environment.valid(environment) else { fail("--env 只能是 1-32 个小写字母/数字/_/-：\(environment)") }
+        let item = try vault.addItem(slug: projectSlug, kind: kind, name: name, value: value, hint: hint,
+                                     expiresAt: expires, environment: environment, actor: "cli:uid\(getuid())")
+        out("已存 \(item.projectSlug)/\(item.environment)/\(item.kind.rawValue)/\(item.name) v\(item.version)（\(value.count) B）")
+
+    case "ls":
+        let vault = openVault()
+        let kind: ItemKind?
+        if let k = args.flag("kind") {
+            guard let parsed = ItemKind(rawValue: k) else { fail("kind 不认识：\(k)") }
+            kind = parsed
+        } else {
+            kind = nil
+        }
+        let items = try vault.items(slug: args.flag("project"), kind: kind, environment: args.flag("env"))
+        var rows = [["KIND", "PROJECT", "ENV", "NAME", "HINT", "SIZE", "UPDATED"]]
+        for it in items {
+            let hint = it.publicHint ?? "-"
+            let suffix = (it.expiresAt.map { $0 < Int(Date().timeIntervalSince1970) ? " EXPIRED" : " exp \(iso($0))" }) ?? ""
+            rows.append([it.kind.rawValue, it.projectSlug, it.environment, it.name, hint,
+                         "\(it.valueByteCount) B\(suffix)", iso(it.updatedAt)])
+        }
+        out(columnar(rows))
+
+    case "get":
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let environment = args.flag("env")
+        guard let item = try vault.item(slug: projectSlug, name: name, environment: environment) else {
+            fail("\(projectSlug) 里没有 \(name)（keyland ls 看全列表；同名不同环境用 --env 指定）")
+        }
+        let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+        if let dest = args.flag("out") {
+            let expanded = (dest as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded)
+            guard FileManager.default.createFile(atPath: expanded, contents: value, attributes: [.posixPermissions: 0o600]) else {
+                fail("写 \(expanded) 失败（已存在就先删，故意不覆盖）")
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            out("写了 \(expanded)（0600，\(value.count) B）")
+        } else {
+            FileHandle.standardOutput.write(value)
+        }
+
+    case "rm":
+        let name = args.need(0, "条目名")
+        let vault = openVault()
+        let kind: ItemKind?
+        if let k = args.flag("kind") {
+            guard let parsed = ItemKind(rawValue: k) else { fail("kind 不认识：\(k)") }
+            kind = parsed
+        } else {
+            kind = nil
+        }
+        guard let item = try vault.item(slug: projectSlug, name: name, kind: kind, environment: args.flag("env")) else {
+            fail("\(projectSlug) 里没有 \(name)")
+        }
+        try vault.delete(item: item, actor: "cli:uid\(getuid())")
+        out("删了 \(item.projectSlug)/\(item.kind.rawValue)/\(item.name)")
+
+    case "export":
+        let sub = args.need(0, "export 子命令：ssh")
+        guard sub == "ssh" else { fail("export 只支持 ssh；token 直接 keyland get --out") }
+        let name = positionalName(fallbackHint: "要导出的 ssh_key 条目名")
+        let vault = openVault()
+        guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey, environment: args.flag("env")) else {
+            fail("\(projectSlug) 里没有 ssh_key \(name)")
+        }
+        let dest = ((args.flag("dest") ?? "~/.ssh/\(item.name)") as NSString).expandingTildeInPath
+        let value = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+        // O_EXCL：默认拒绝覆盖已有私钥，覆盖要显式 --force；权限靠 open 的 mode + fchmod 兜住 umask 窗口
+        let flags = O_WRONLY | O_CREAT | (args.bool("force") ? O_TRUNC : O_EXCL)
+        let fd = open(dest, flags, mode_t(0o600))
+        guard fd >= 0 else {
+            let why = String(cString: strerror(errno))
+            fail(errno == EEXIST ? "\(dest) 已存在，不给覆盖（要覆盖加 --force）" : "打开 \(dest) 失败：\(why)")
+        }
+        let written = value.withUnsafeBytes { buf in write(fd, buf.baseAddress, buf.count) }
+        _ = fchmod(fd, mode_t(0o600))
+        close(fd)
+        guard written == value.count else { fail("写 \(dest) 不完整（\(written)/\(value.count) B）") }
+        vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.export, project: item.projectSlug,
+                          item: item.name, kind: item.kind.rawValue, ok: true, detail: "dest=\(dest) bytes=\(value.count)")
+        var suffix = ""
+        if args.bool("ssh-add") || args.bool("ssh-add-plain") {
+            var sshAddArgs = [String]()
+            if args.bool("ssh-add") { sshAddArgs.append("--apple-use-keychain") }
+            sshAddArgs.append(dest)
+            let r = runTool("/usr/bin/ssh-add", sshAddArgs)
+            guard r.rc == 0 else { fail("ssh-add 失败（rc=\(r.rc)）：\(r.err.trimmingCharacters(in: .whitespacesAndNewlines))") }
+            suffix = "，已 ssh-add\(args.bool("ssh-add") ? " --apple-use-keychain" : "")"
+        }
+        out("导出 \(item.projectSlug)/\(item.name) → \(dest)（0600，\(value.count) B）\(suffix)")
+
+    case "verify":
+        let sub = args.need(0, "verify 子命令：ssh")
+        guard sub == "ssh" else { fail("verify 只支持 ssh") }
+        let name = positionalName(fallbackHint: "要校验的 ssh_key 条目名")
+        let pubRaw = requiredFlag("pub", "OpenSSH 自己算出来的公钥文件，例 ssh-keygen -y -f 私钥 > x.pub")
+        let pubPath = (pubRaw as NSString).expandingTildeInPath
+        guard let pubData = FileManager.default.contents(atPath: pubPath) else {
+            fail("读不到 \(pubPath)")
+        }
+        guard let pubBlob = SSHKey.blob(fromPublicKeyLine: String(decoding: pubData, as: UTF8.self)) else {
+            fail("\(pubPath) 不像一行 OpenSSH 公钥")
+        }
+        let vault = openVault()
+        guard let item = try vault.item(slug: projectSlug, name: name, kind: .sshKey, environment: args.flag("env")) else {
+            fail("\(projectSlug) 里没有 ssh_key \(name)")
+        }
+        let stored = try vault.reveal(item: item, actor: "cli:uid\(getuid())")
+        let derived = try SSHKey.parsePrivate(stored).fingerprint
+        let sshFp = SSHKey.fingerprintSHA256(blob: pubBlob)
+        out("库里记的指纹   \(item.publicHint ?? "（没记）")")
+        out("库里字节推的    \(derived ?? "（推不出：老式 PEM？）")")
+        out("OpenSSH 算的    \(sshFp)")
+        guard let storedFP = item.publicHint, let derivedFP = derived, storedFP == sshFp, derivedFP == sshFp else {
+            vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.verify, project: item.projectSlug, item: item.name,
+                              kind: item.kind.rawValue, ok: false, detail: "指纹不一致")
+            fail("指纹不一致")
+        }
+        vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.verify, project: item.projectSlug, item: item.name,
+                          kind: item.kind.rawValue, ok: true, detail: "指纹一致 \(sshFp)")
+        out("一致 ✓")
+
+    case "ssh-sock":
+        let sock = paths.sshSocketURL.path
+        guard AgentService.probeUNIX(sock) else {
+            if FileManager.default.fileExists(atPath: sock) {
+                fail("\(sock) 在，但没人听（agent 被 kill -9 过）；重跑 keyland serve")
+            }
+            fail("没有 \(sock)；先跑 keyland serve（或 keyland agent install）")
+        }
+        if args.bool("print-env") { out("export SSH_AUTH_SOCK=\"" + sock + "\"") } else { out(sock) }
+
+    case "unlock", "lock":
+        // 这两个命令自己不碰 KEK，口令只是转交给正在跑的 agent —— 库里那份解密由 agent 做
+        // 这里 args 已经不含命令名，所以条目名是 positional[0]
+        let name = args.flag("name") ?? args.need(0, "要解锁/收回的 ssh_key 条目名")
+        var obj: [String: JSONValue] = ["name": .string(name)]
+        if let p = args.flag("project") { obj["project"] = .string(p) }
+        if let e = args.flag("env") { obj["environment"] = .string(e) }
+        let path: String
+        if command == "unlock" {
+            obj["passphrase"] = .string(readSecretFromArgs(args, noun: "passphrase"))
+            if let ttl = args.flag("ttl") {
+                guard let n = Int(ttl), n > 0 else { fail("--ttl 得是正整数秒") }
+                obj["ttl"] = .int(n)
+            }
+            path = "/v1/ssh/unlock"
+        } else {
+            path = "/v1/ssh/lock"
+        }
+        let body = Data(JSONValue.object(obj).serialized())
+        let reply: UDSClient.Reply
+        do {
+            // bcrypt_pbkdf 是按轮数算钱的，别拿 5 s 的默认超时去卡它
+            reply = try UDSClient.request(socketPath: paths.agentSocketURL.path, method: "POST",
+                                          path: path, body: body, timeoutMs: 120_000)
+        } catch let e as KeylandError {
+            fail(e.message)
+        } catch {
+            fail("\(error)")
+        }
+        guard reply.status == 200 else { fail("agent 说（\(reply.status)）：\(reply.message)") }
+        if command == "unlock" {
+            let v = (try? JSON.parse(reply.body)) ?? .null
+            if let exp = v["expiresAt"]?.intValue {
+                out("可以签了 ✓ 到期 \(iso(exp))（到期后 agent 自己收回）")
+            } else {
+                out("可以签了 ✓ 到 agent 退出为止")
+            }
+        } else {
+            let v = (try? JSON.parse(reply.body)) ?? .null
+            if v["locked"]?.boolValue == true {
+                out("已收回 ✓ agent 不再拿它签名")
+            } else {
+                out("没什么可收回：这把本来就不在 unlock 状态（没口令的 key 一直可签）")
+            }
+        }
+
+    case "audit":
+        let vault = openVault()
+        let limit = Int(args.flag("limit") ?? "30") ?? 30
+        var rows = [["WHEN", "ACTOR", "ACTION", "PROJECT", "ITEM", "KIND", "OK", "DETAIL"]]
+        for r in try vault.recentAudit(limit: limit) {
+            rows.append([iso(r.ts), r.actor, r.action, r.project ?? "-", r.item ?? "-", r.kind ?? "-",
+                         r.ok ? "y" : "n", r.detail ?? "-"])
+        }
+        out(columnar(rows))
+
+    default:
+        fail("命令不认识：\(command)（keyland help）")
+    }
+}
+
+do {
+    try dispatch()
+} catch let e as KeylandError {
+    fail(e.message)
+} catch {
+    fail("\(error)")
+}

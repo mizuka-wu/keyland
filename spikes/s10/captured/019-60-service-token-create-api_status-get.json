@@ -1,0 +1,75 @@
+{
+ "seq": 237,
+ "mark": "60-service-token-create",
+ "t": "2026-12-08T02:18:37",
+ "elapsed_ms": 10.6,
+ "request": {
+  "method": "GET",
+  "path": "/api/status",
+  "query": {},
+  "raw_target": "/api/status",
+  "http_version": "HTTP/1.1",
+  "headers": {
+   "host": "127.0.0.1:18099",
+   "connection": "keep-alive",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "accept": "application/json, text/plain, */*",
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-mobile": "?0",
+   "sec-fetch-site": "same-origin",
+   "sec-fetch-mode": "cors",
+   "sec-fetch-dest": "empty",
+   "accept-encoding": "gzip, deflate, br, zstd",
+   "accept-language": "zh-CN,zh;q=0.9,en;q=0.8,la;q=0.7,zh-TW;q=0.6",
+   "cookie": {
+    "len": 92,
+    "prefix": "_ga=GA1.1.",
+    "redacted": true
+   },
+   "if-none-match": "\"88ryZwFx/QB+mkigQu53uCYJIkg=\""
+  },
+  "body": null,
+  "body_kind": null
+ },
+ "response": {
+  "status": 200,
+  "reason": "OK",
+  "headers": {
+   "cross-origin-opener-policy": "same-origin",
+   "cross-origin-resource-policy": "same-origin",
+   "origin-agent-cluster": "?1",
+   "referrer-policy": "no-referrer",
+   "strict-transport-security": "max-age=31536000; includeSubDomains",
+   "x-content-type-options": "nosniff",
+   "x-dns-prefetch-control": "off",
+   "x-download-options": "noopen",
+   "x-frame-options": "SAMEORIGIN",
+   "x-permitted-cross-domain-policies": "none",
+   "x-xss-protection": "0",
+   "access-control-allow-origin": "http://127.0.0.1:18081",
+   "access-control-allow-credentials": "true",
+   "content-type": "application/json; charset=utf-8",
+   "etag": "\"avGWSfrBQMdBDq6hDkJRAbjvUHM=\"",
+   "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+   "permissions-policy": "accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), serial=(), usb=(), xr-spatial-tracking=()",
+   "content-length": "223",
+   "date": "Mon, 07 Dec 2026 18:18:37 GMT",
+   "connection": "close"
+  },
+  "body": {
+   "date": "2026-12-07T18:18:37.815Z",
+   "message": "Ok",
+   "emailConfigured": false,
+   "inviteOnlySignup": false,
+   "redisConfigured": true,
+   "secretScanningConfigured": false,
+   "auditLogStorageDisabled": false,
+   "maxIdentityAccessTokenTTL": 7776000
+  },
+  "body_kind": "json",
+  "bytes": 223
+ },
+ "mangle": null,
+ "upstream_error": null
+}
