@@ -1,0 +1,885 @@
+> ## Documentation Index
+> Fetch the complete documentation index at: https://infisical.com/docs/llms.txt
+> Use this file to discover all available pages before exploring further.
+
+# Production hardening
+
+> Security hardening recommendations for production Infisical deployments
+
+This document provides specific security hardening recommendations for production Infisical deployments. These recommendations follow Infisical's security model and focus on defense in depth.
+
+Choose your deployment method below and follow the recommendations for your specific setup. Start with **Universal Security Fundamentals** that apply to all deployments, then follow your deployment-specific section.
+
+## Universal security fundamentals
+
+These security configurations apply to **all** Infisical deployments regardless of how you deploy.
+
+### Cryptographic security
+
+#### Generate secure keys
+
+Generate strong cryptographic keys for your deployment:
+
+```bash theme={"dark"}
+# Required - Generate secure encryption key
+ENCRYPTION_KEY=$(openssl rand -base64 32)
+
+# Required - Generate secure auth secret
+AUTH_SECRET=$(openssl rand -base64 32)
+```
+
+#### Configure token lifetimes
+
+Minimize exposure window for compromised tokens:
+
+```bash theme={"dark"}
+# JWT token configuration (adjust based on security requirements)
+JWT_AUTH_LIFETIME=15m        # Authentication tokens
+JWT_REFRESH_LIFETIME=24h     # Refresh tokens
+JWT_SERVICE_LIFETIME=1h      # Service tokens
+```
+
+### Network security
+
+#### TLS configuration
+
+Configure HTTPS and secure database connections:
+
+```bash theme={"dark"}
+# Enable HTTPS (recommended for production)
+HTTPS_ENABLED=true
+
+# Secure PostgreSQL connection with SSL
+DB_CONNECTION_URI="postgresql://user:pass@host:5432/db?sslmode=require"
+
+# For base64-encoded SSL certificate
+DB_ROOT_CERT="<base64-encoded-certificate>"
+```
+
+#### Post-quantum key exchange
+
+Configure the load balancer or ingress that terminates TLS in front of Infisical to offer `X25519MLKEM768`, a hybrid key exchange group that adds post-quantum protection to TLS 1.3. If a client supports the group, an attacker who records its TLS 1.3 traffic can't decrypt the traffic later with a quantum computer. Clients that don't support the group keep using classical key exchange.
+
+* AWS Application Load Balancer: set the HTTPS listener's security policy to `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`
+* NGINX built with OpenSSL 3.5 or later: offers `X25519MLKEM768` by default (if you set `ssl_ecdh_curve`, keep `X25519MLKEM768` in the list, as in `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;`)
+
+To check a load balancer or ingress, run the following command with OpenSSL 3.5 or later. If the server offers `X25519MLKEM768`, the output includes `Negotiated TLS1.3 group: X25519MLKEM768`. If the server doesn't offer the group, the handshake fails and `openssl s_client` reports a handshake failure alert.
+
+```bash theme={"dark"}
+openssl s_client -connect <your-infisical-domain>:443 -tls1_3 -groups X25519MLKEM768 </dev/null
+```
+
+#### Redis security
+
+Use authentication and TLS for Redis:
+
+```bash theme={"dark"}
+# Redis with TLS (if supported by your Redis deployment)
+REDIS_URL="rediss://user:password@redis:6380"
+
+# Redis Sentinel configuration for high availability
+REDIS_SENTINEL_HOSTS="192.168.65.254:26379,192.168.65.254:26380"
+REDIS_SENTINEL_MASTER_NAME="mymaster"
+REDIS_SENTINEL_ENABLE_TLS=true
+REDIS_SENTINEL_USERNAME="sentinel_user"
+REDIS_SENTINEL_PASSWORD="sentinel_password"
+```
+
+#### Network access controls
+
+Configure network restrictions and firewall rules:
+
+```bash theme={"dark"}
+# Limit CORS to specific domains
+CORS_ALLOWED_ORIGINS=["https://your-app.example.com"]
+
+# Prevent connections to internal/private IP addresses
+# This blocks access to internal services like metadata endpoints,
+# internal APIs, databases, and other sensitive infrastructure
+ALLOW_INTERNAL_IP_CONNECTIONS=false
+```
+
+#### Server-side request forgery (SSRF) protection
+
+Outbound requests to user-configured destinations (App Connections, Webhooks,
+Audit Log Streams, Dynamic Secrets, PKI Discovery, and similar) run through an
+SSRF-safe HTTP client that validates the destination and pins the connection to
+the validated IP. Keep these controls in mind when hardening egress:
+
+**Reaching private resources: prefer the Gateway.** To integrate with services
+on an internal/private network, deploy the [Gateway](https://infisical.com/docs/documentation/platform/gateways/overview.md)
+rather than opening internal IP ranges on the Infisical instance. The Gateway
+runs inside your network and tunnels traffic over an mTLS connection, so no
+internal IP allowlisting is required and SSRF protection on the instance stays
+fully enabled.
+
+**Opening internal IPs: scope it as narrowly as possible.** For the features
+that egress directly (without a Gateway), private-IP access is disabled by
+default. When you must allow it, prefer the per-feature flags over the global
+switch, and understand that enabling any of these also disables DNS-rebinding pin
+protection for that path:
+
+```bash theme={"dark"}
+# Global (all direct-egress features) — broadest, least preferred
+ALLOW_INTERNAL_IP_CONNECTIONS=false
+
+# Per-feature (narrower, preferred when you must allow internal IPs)
+DYNAMIC_SECRET_ALLOW_INTERNAL_IP=false
+AUDIT_LOG_STREAM_ALLOW_INTERNAL_IP=false
+```
+
+**Force direct egress to preserve the IP pin.** If your instance doesn't rely on
+an outbound forward proxy, enable `SAFE_REQUEST_FORCE_DIRECT_EGRESS` so requests
+can't be routed through an ambient `HTTP_PROXY` / `HTTPS_PROXY` that would
+re-resolve the target and bypass the validated-IP pin. It's `false` by default
+(Infisical Cloud enables it through its own deployment configuration); set it
+explicitly for hardened self-hosted deployments that don't use an egress proxy:
+
+```bash theme={"dark"}
+# Guarantee outbound requests connect to the validated IP (no proxy re-resolution).
+# Only enable if you do NOT use an outbound HTTP(S)_PROXY for egress.
+SAFE_REQUEST_FORCE_DIRECT_EGRESS=true
+```
+
+**Implement network firewalls**. Restrict network access to only necessary services:
+
+* **Required ports**: Infisical API (8080) and HTTPS (if applicable)
+* **Database access**: Restrict PostgreSQL and Redis to authorized sources only
+* **Principle**: Default deny incoming, allow only required traffic
+* **Implementation**: See your deployment-specific section below for exact configuration
+
+### Application security
+
+#### Site configuration
+
+Set proper site URL for your Infisical instance:
+
+```bash theme={"dark"}
+# Required - Must be absolute URL with protocol
+SITE_URL="https://app.infisical.com"
+```
+
+#### Protect the initial admin setup
+
+Until someone creates the first super admin account, anyone who can reach your instance can
+create that account and take control of the instance. To stop that, set a
+[setup token](https://infisical.com/docs/self-hosting/configuration/envars.md#param-instance-setup-token)
+before you start the instance:
+
+```bash theme={"dark"}
+# Generate with: openssl rand -hex 16
+INSTANCE_SETUP_TOKEN="<your-setup-token>"
+```
+
+The super admin signup page then asks for the token. Share the token with the person who'll set up the instance.
+
+#### Public signups are disabled after admin setup
+
+> [!WARNING]
+>
+> Leaving self-service signups open on a publicly reachable instance means anyone
+> can create an account without an invitation, which widens your attack surface.
+> Several features let an authenticated user configure outbound requests to
+> destinations they supply (App Connections, Webhooks, Audit Log Streams, Dynamic
+> Secrets, and similar). Infisical already routes these through an SSRF-safe
+> client that blocks internal and private IP ranges by default (see
+> [SSRF Protection](#server-side-request-forgery-ssrf-protection) above).
+> Restricting who can reach those features limits exposure if that protection is ever relaxed (for example a
+> permissive `ALLOW_INTERNAL_IP_CONNECTIONS`).
+
+On a self-hosted instance, self-service signups are **disabled by default** once
+the first super admin account is created. No configuration is required to get this
+hardened default. You can still invite users to your organization, and to
+provision additional users, prefer organization invitations over public signup.
+
+If you operate a trusted, internal instance and deliberately want open signups,
+re-enable them from the **Admin Console → Authentication** settings by setting
+**Allow user signups** to **Anyone**. The same control lets you disable signups
+again at any time.
+
+> [!NOTE]
+>
+> This hardened default applies to **new installations only**. It takes effect
+> when the first super admin account is created, so an instance that was already
+> initialized before upgrading keeps its existing **Allow user signups** setting
+> (open by default). If you run an existing self-hosted instance, verify this in
+> **Admin Console → Authentication** and set **Allow user signups** to
+> **Disabled** if you want the hardened behavior.
+
+#### SMTP security
+
+Use TLS for email communications:
+
+```bash theme={"dark"}
+# SMTP with TLS
+SMTP_HOST="smtp.example.com"
+SMTP_PORT="587"
+SMTP_USERNAME="your-smtp-user"
+SMTP_PASSWORD="your-smtp-password"
+SMTP_REQUIRE_TLS=true
+SMTP_IGNORE_TLS=false
+SMTP_FROM_ADDRESS="noreply@example.com"
+SMTP_FROM_NAME="Infisical"
+```
+
+#### Privacy configuration
+
+Control telemetry and data collection:
+
+```bash theme={"dark"}
+# Optional - Disable telemetry (enabled by default)
+TELEMETRY_ENABLED=false
+```
+
+### Database security
+
+#### High availability configuration
+
+Configure database read replicas for high availability PostgreSQL setups:
+
+```bash theme={"dark"}
+# Read replica configuration (JSON format)
+DB_READ_REPLICAS='[{"DB_CONNECTION_URI":"postgresql://user:pass@replica:5432/db?sslmode=require"}]'
+```
+
+### Operational security
+
+#### User access management
+
+**Establish user off-boarding procedures**. Remove access promptly when users leave:
+
+1. Remove user from organization
+2. Revoke active service tokens
+3. Remove from external identity providers
+4. Audit access logs for the user's activity
+5. Rotate any shared secrets the user had access to
+
+#### Maintenance and updates
+
+**Keep frequent upgrade cadence**. Regularly update to the latest Infisical version for your deployment method.
+
+## Deployment-specific hardening
+
+### Docker deployment
+
+These recommendations are specific to Docker deployments of Infisical.
+
+#### Container security
+
+**Use read-only root filesystems**. Prevent runtime modifications while allowing necessary temporary access:
+
+```bash theme={"dark"}
+# Run with read-only filesystem but allow /tmp access
+docker run --read-only \
+  --tmpfs /tmp:rw,exec,size=1G \
+  infisical/infisical:latest
+```
+
+**Note**: Infisical requires temporary directory access for:
+
+* Secret scanning operations
+* SSH certificate generation and validation
+
+The `--tmpfs` mounts provide secure, isolated temporary storage that is:
+
+* Automatically cleaned up on container restart
+* Limited in size to prevent disk exhaustion
+* Isolated from the host system
+* Wiped on container removal
+
+**Drop unnecessary capabilities**. Remove all Linux capabilities:
+
+```bash theme={"dark"}
+# Drop all capabilities
+docker run --cap-drop=ALL infisical/infisical:latest
+```
+
+**Use specific image tags**. Never use `latest` tags in production:
+
+```bash theme={"dark"}
+# Use specific version tags
+docker run infisical/infisical:v0.167.20
+```
+
+#### Resource management
+
+**Set resource limits**. Prevent resource exhaustion attacks:
+
+```bash theme={"dark"}
+# Set memory and CPU limits
+docker run --memory=1g --cpus=0.5 infisical/infisical:latest
+```
+
+#### Health monitoring
+
+**Configure health checks**. Set up Docker health checks:
+
+```dockerfile theme={"dark"}
+# In Dockerfile or docker-compose.yml
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD curl -f http://localhost:8080/api/status || exit 1
+```
+
+#### Network security
+
+**Host firewall configuration**. Configure host-level firewall for Docker deployments:
+
+```bash theme={"dark"}
+# Docker manages its own iptables rules, but configure host firewall
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+
+# Allow Docker-mapped ports (adjust based on your port mapping)
+sudo ufw allow 8080/tcp  # If mapping container 8080 to host 8080
+sudo ufw allow 443/tcp   # If terminating HTTPS at host level
+
+# Enable firewall
+sudo ufw --force enable
+
+# Verify Docker iptables integration
+sudo iptables -L DOCKER
+```
+
+#### Maintenance
+
+**Regular updates**. Monitor [Docker Hub](https://hub.docker.com/r/infisical/infisical/tags) for new releases and update your image tags regularly.
+
+### Kubernetes deployment
+
+These recommendations are specific to Kubernetes deployments of Infisical.
+
+#### Pod security
+
+**Use Pod Security Standards**. Apply restricted security profile:
+
+```yaml theme={"dark"}
+# Namespace-level Pod Security Standards
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: infisical
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+```
+
+**Configure security context**. Set comprehensive security context:
+
+```yaml theme={"dark"}
+# Deployment security context
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: infisical
+spec:
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      containers:
+        - name: infisical
+          image: infisical/infisical:v0.167.20
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1001
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            limits:
+              memory: 1000Mi
+              cpu: 500m
+            requests:
+              cpu: 350m
+              memory: 512Mi
+```
+
+#### Network security
+
+**Configure network policies**. Restrict pod-to-pod communication:
+
+```yaml theme={"dark"}
+# Example Kubernetes NetworkPolicy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: infisical-netpol
+  namespace: infisical
+spec:
+  podSelector:
+    matchLabels:
+      app: infisical
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-system
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+```
+
+**Infrastructure firewall considerations**. In addition to the universal host firewalls, implement infrastructure-level security:
+
+For cloud deployments (AWS Security Groups, Azure NSGs, or GCP Firewall Rules):
+
+* Allow ingress from load balancer to NodePort/ClusterIP service
+* Allow egress to managed databases
+* Block all other traffic
+
+For on-premises deployments, ensure node-level firewalls allow:
+
+* Ingress traffic from ingress controllers
+* Egress traffic to external services (databases, SMTP)
+
+#### Access control
+
+**Use dedicated service accounts**. Create service accounts with minimal permissions:
+
+```yaml theme={"dark"}
+# Service account configuration
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: infisical
+  namespace: infisical
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: infisical
+spec:
+  template:
+    spec:
+      serviceAccountName: infisical
+```
+
+#### Ingress security
+
+**Configure ingress with TLS**. Set up secure ingress:
+
+```yaml theme={"dark"}
+# Secure ingress configuration
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: infisical-ingress
+  namespace: infisical
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - secretName: infisical-tls
+      hosts:
+        - app.example.com
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: infisical
+                port:
+                  number: 8080
+```
+
+#### Secret management
+
+**Use Kubernetes secrets**. Store sensitive configuration securely:
+
+```yaml theme={"dark"}
+# Kubernetes secret for environment variables
+apiVersion: v1
+kind: Secret
+metadata:
+  name: infisical-secrets
+  namespace: infisical
+type: Opaque
+stringData:
+  AUTH_SECRET: "<generate-with-openssl-rand-base64-32>"
+  ENCRYPTION_KEY: "<generate-with-openssl-rand-base64-32>"
+  DB_CONNECTION_URI: "<your-postgres-connection-string>"
+  REDIS_URL: "<your-redis-connection-string>"
+  SITE_URL: "<your-site-url>"
+```
+
+**Note:** Kubernetes secrets are only base64-encoded by default and aren't encrypted at rest unless you explicitly enable etcd encryption. For production environments, you should:
+
+* Enable [etcd encryption at rest](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/) to protect secrets stored in the cluster
+* Limit access to etcd and Kubernetes API to only trusted administrators
+
+#### Health monitoring
+
+**Set up health checks**. Configure readiness and liveness probes:
+
+```yaml theme={"dark"}
+# Health check configuration
+containers:
+  - name: infisical
+    readinessProbe:
+      httpGet:
+        path: /api/status
+        port: 8080
+      initialDelaySeconds: 10
+      periodSeconds: 5
+    livenessProbe:
+      httpGet:
+        path: /api/status
+        port: 8080
+      initialDelaySeconds: 30
+      periodSeconds: 10
+```
+
+#### Infrastructure considerations
+
+**Use managed databases (if possible)**. For production deployments, consider using managed PostgreSQL and Redis services instead of in-cluster instances when feasible, as they typically provide better security, backup, and maintenance capabilities.
+
+#### Maintenance
+
+**Regular updates**. Monitor [Docker Hub](https://hub.docker.com/r/infisical/infisical/tags) for new releases and update your deployment manifests with new image tags regularly.
+
+### Linux package (infisical-ctl) deployment
+
+These recommendations are specific to deployments using the [Infisical Linux package](https://infisical.com/docs/self-hosting/deployment-options/native/linux-package/installation.md), which is managed by the `infisical-ctl` CLI tool.
+
+#### Built-in security features
+
+The Infisical Linux package (omnibus) includes several security measures out of the box:
+
+* **Privilege dropping**: The package uses `chpst` to automatically drop the running application process from `root` to the dedicated `infisical` user. You don't need to configure this manually.
+* **Service supervision**: Services are managed by `runsvdir`, which provides automatic process supervision and restart.
+* **Structured directories**: Application files, data, and logs are organized under standard paths (`/opt/infisical-core`, `/var/opt/infisical-core`, `/var/log/infisical-core`).
+
+#### systemd hardening
+
+The `infisical-core` package ships a systemd unit (`infisical-runsvdir.service`) that starts the `runsvdir` process supervisor. You can apply additional hardening using a systemd drop-in override without modifying the original unit file:
+
+```bash theme={"dark"}
+# Create a systemd drop-in override
+sudo systemctl edit infisical-runsvdir.service
+```
+
+Add the following content to the override file:
+
+```ini theme={"dark"}
+# /etc/systemd/system/infisical-runsvdir.service.d/override.conf
+[Service]
+RestartSec=10
+
+# Prevent child processes from gaining new privileges
+NoNewPrivileges=true
+
+# Isolate /tmp from the rest of the system
+PrivateTmp=true
+
+# Protect /home, /root, and /run/user from access
+ProtectHome=true
+
+# Make the entire filesystem read-only except for explicitly allowed paths
+ProtectSystem=strict
+ReadWritePaths=/opt/infisical-core
+ReadWritePaths=/var/opt/infisical-core
+ReadWritePaths=/var/log/infisical-core
+
+# Create and manage /run/infisical-core automatically at service start
+RuntimeDirectory=infisical-core
+
+# Prevent loading of kernel modules
+ProtectKernelModules=true
+
+# Protect cgroup hierarchy from modification
+ProtectControlGroups=true
+
+# Restrict creation of SUID/SGID files
+RestrictSUIDSGID=true
+
+# Disable core dumps to prevent sensitive data exposure
+LimitCORE=0
+
+# Limit swap usage to 0 for this service's cgroup (also disable system-wide swap in the System Security section below)
+MemorySwapMax=0
+```
+
+After saving, reload systemd and restart the service:
+
+```bash theme={"dark"}
+sudo systemctl daemon-reload
+sudo systemctl restart infisical-runsvdir.service
+```
+
+> [!WARNING]
+>
+> **Don't** set `User=` or `Group=` in the systemd override. The Infisical omnibus package uses `chpst` internally to drop privileges to the `infisical` user. Setting these directives in systemd will conflict with `chpst` and break the service.
+
+> [!WARNING]
+>
+> **Don't** enable `ProtectKernelTunables=true`. The `runsvdir-start` script adjusts `/proc/sys/fs/file-max` at startup. Enabling this setting makes `/proc/sys` read-only, which will cause errors. While the service may still start, it will log warnings and may not perform optimally.
+
+#### Configuration security
+
+**Secure the configuration file**. The `infisical.rb` file contains sensitive credentials and should be properly protected:
+
+```bash theme={"dark"}
+# Restrict permissions on the configuration file
+sudo chmod 600 /etc/infisical/infisical.rb
+sudo chown root:root /etc/infisical/infisical.rb
+```
+
+**Use secure values in configuration**. Generate strong cryptographic keys:
+
+```ruby theme={"dark"}
+# /etc/infisical/infisical.rb
+# Generate with: openssl rand -base64 32
+infisical_core['ENCRYPTION_KEY'] = '<secure-random-base64-key>'
+
+# Generate with: openssl rand -base64 32
+infisical_core['AUTH_SECRET'] = '<secure-random-base64-key>'
+
+# Use SSL for database connections
+infisical_core['DB_CONNECTION_URI'] = 'postgres://user:pass@host:5432/db?sslmode=require'
+
+# Use TLS for Redis if supported
+infisical_core['REDIS_URL'] = 'rediss://user:password@redis:6380'
+```
+
+After making configuration changes, apply them with:
+
+```bash theme={"dark"}
+infisical-ctl reconfigure
+```
+
+#### File permissions
+
+**Verify directory permissions**. Ensure proper ownership on application directories:
+
+```bash theme={"dark"}
+# Application directory
+sudo chown -R root:root /opt/infisical-core
+sudo chmod 755 /opt/infisical-core
+
+# Data directory
+sudo chown -R infisical:infisical /var/opt/infisical-core
+sudo chmod 750 /var/opt/infisical-core
+
+# Log directory
+sudo chown -R infisical:infisical /var/log/infisical-core
+sudo chmod 750 /var/log/infisical-core
+```
+
+#### System security
+
+**Disable memory swapping**. Prevent sensitive data from being written to disk:
+
+```bash theme={"dark"}
+# Disable swap immediately
+sudo swapoff -a
+
+# Disable swap permanently (comment out swap entries)
+sudo sed -i '/swap/d' /etc/fstab
+```
+
+**Disable core dumps**. Prevent potential exposure of encryption keys:
+
+```bash theme={"dark"}
+# Set system-wide core dump limits
+echo "* hard core 0" | sudo tee -a /etc/security/limits.conf
+
+# Disable core dumps for current session
+ulimit -c 0
+```
+
+**Synchronize system clocks**. Ensure accurate time for JWT token validation and audit log timestamps:
+
+```bash theme={"dark"}
+# Verify time synchronization is active
+# (systemd-timesyncd is enabled by default on most modern distributions;
+# replace with chrony or ntp if preferred)
+timedatectl status
+sudo systemctl enable --now systemd-timesyncd
+```
+
+#### Network security
+
+**Host firewall configuration**. Configure comprehensive firewall for Linux package deployments:
+
+```bash theme={"dark"}
+# Configure UFW firewall
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+
+# Allow Infisical API access
+sudo ufw allow 8080/tcp
+
+# Allow HTTPS (if terminating TLS at Infisical)
+sudo ufw allow 443/tcp
+
+# If running PostgreSQL locally, restrict to localhost
+sudo ufw allow from 127.0.0.1 to any port 5432
+
+# If running Redis locally, restrict to localhost
+sudo ufw allow from 127.0.0.1 to any port 6379
+
+# Enable firewall
+sudo ufw --force enable
+```
+
+#### Health monitoring
+
+**Monitor service health**. Use `infisical-ctl` to monitor the service:
+
+```bash theme={"dark"}
+# Check service status
+infisical-ctl status
+
+# Stream real-time logs for monitoring
+infisical-ctl tail
+```
+
+#### Maintenance
+
+**Regular updates**. Monitor [Infisical releases](https://github.com/Infisical/infisical/releases) for new package versions. Update using your package manager:
+
+```bash theme={"dark"}
+# Debian/Ubuntu
+sudo apt-get update && sudo apt-get install --only-upgrade infisical-core
+
+# RHEL/CentOS/Amazon Linux
+sudo yum update infisical-core
+```
+
+After updating, apply the new version:
+
+```bash theme={"dark"}
+infisical-ctl reconfigure
+```
+
+## Enterprise security features
+
+### Hardware security module (HSM) integration
+
+For the highest level of encryption security, integrate with Hardware Security Modules:
+
+HSM integration provides hardware-protected encryption keys stored on tamper-proof devices, offering superior security for encryption operations:
+
+* **Supported HSM Providers**: Thales Luna Cloud HSM, AWS CloudHSM, Fortanix HSM
+* **Root Key Protection**: HSM encrypts Infisical's root encryption keys using hardware-protected keys
+* **Enterprise Requirements**: Ideal for government, financial, and healthcare organizations
+
+```bash theme={"dark"}
+# HSM Environment Variables (example for production)
+HSM_LIB_PATH="/path/to/hsm/library.so"
+HSM_PIN="your-hsm-pin"
+HSM_SLOT="0"
+HSM_KEY_LABEL="infisical-root-key"
+```
+
+For complete HSM setup instructions, see the [HSM Integration Guide](https://infisical.com/docs/self-hosting/guides/hsm-integration.md).
+
+### External key management service (KMS) integration
+
+Leverage cloud-native KMS providers for enhanced security and compliance:
+
+Infisical can integrate with external KMS providers to encrypt project secrets, providing enterprise-grade key management:
+
+* **Supported Providers**: AWS KMS, Google Cloud KMS, Azure Key Vault (coming soon)
+* **Workspace Key Protection**: Each project's encryption key is protected by your external KMS
+* **Envelope Encryption**: Infisical uses your cloud KMS to encrypt/decrypt project workspace keys, which in turn encrypt the actual secret data
+* **Compliance**: Leverage your cloud provider's compliance certifications (FedRAMP, SOC2, ISO 27001)
+
+#### Benefits for production deployments
+
+* **Separation of Concerns**: Keys managed in your cloud infrastructure, separate from Infisical
+* **Regulatory Compliance**: Use your existing compliance-certified KMS infrastructure
+* **Audit Integration**: KMS operations logged in your cloud provider's audit trails
+* **Disaster Recovery**: Keys backed by your cloud provider's HA and backup systems
+* **Access Controls**: Leverage your cloud IAM for KMS access management
+
+#### Configuration resources
+
+For external KMS configuration, see:
+
+* [AWS KMS Integration](https://infisical.com/docs/documentation/platform/kms-configuration/aws-kms.md)
+* [GCP KMS Integration](https://infisical.com/docs/documentation/platform/kms-configuration/gcp-kms.md)
+* [External KMS Overview](https://infisical.com/docs/documentation/platform/kms-configuration/overview.md)
+
+## Advanced security configurations
+
+### Backup security
+
+**Configure backup encryption**. Encrypt PostgreSQL backups:
+
+```bash theme={"dark"}
+# PostgreSQL backup with encryption
+pg_dump $DB_CONNECTION_URI | gpg --cipher-algo AES256 --compress-algo 1 --symmetric --output backup.sql.gpg
+```
+
+### Monitoring and logging
+
+**Implement log monitoring**. Set up centralized logging for security analysis and audit trails. Configure your SIEM or logging platform to monitor Infisical operations.
+
+### Security updates
+
+**Regular security updates**. Monitor the [Infisical repository](https://github.com/Infisical/infisical) for security updates and apply them promptly.
+
+## Compliance and monitoring
+
+### Enterprise compliance requirements
+
+For enterprise deployments requiring compliance certifications:
+
+* Implement audit log retention policies
+* Set up security event monitoring and alerting
+* Configure automated vulnerability scanning
+* Establish incident response procedures
+* Document security controls for compliance audits
+
+### Standards compliance
+
+#### FIPS 140-3 compliance
+
+Infisical is compliant with FIPS 140-3, meeting U.S. and Canadian government cryptographic standards through validated cryptographic modules.
+This certification is designed for organizations that require government-approved encryption implementations.
+To deploy a FIPS-compliant instance, use the [infisical/infisical-fips](https://hub.docker.com/r/infisical/infisical-fips) Docker image, available to Enterprise customers.
+Our FIPS 140-3 attestation letter is available in the [Infisical Trust Center](https://trust.infisical.com/).
+
+#### SOC 2 compliance
+
+Infisical is SOC 2 compliant, demonstrating adherence to rigorous security, availability, and confidentiality standards established by the American Institute of CPAs (AICPA).
+This certification validates our security controls and operational practices for organizations requiring third-party audited security assurance. Our SOC 2 report is available in the [Infisical Trust Center](https://trust.infisical.com/).
+
+#### HIPAA compliance
+
+Infisical is HIPAA compliant, meeting the security and privacy requirements of the Health Insurance Portability and Accountability Act.
+This compliance framework ensures appropriate safeguards for protected health information (PHI) for healthcare organizations and their business associates.
+Our HIPAA certification is available in the [Infisical Trust Center](https://trust.infisical.com/).
+
+
+This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.
