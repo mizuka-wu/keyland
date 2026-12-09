@@ -1,0 +1,22 @@
+# SwiftPM / XLS 构建产物
+.build/
+.swiftpm/
+.DerivedData/
+
+# 打包产物:里面是第三方二进制与 Node_modules,仓库不存实物(§12 的拼装步骤可复现)
+dist/
+
+# 备份文件:内容是密文,但仍是密钥材料
+*.klb
+
+# 任何 vault 实物与本地凭据
+vault.db*
+*.env
+*.key
+*.pem
+
+# 工具与编辑器状态
+.omx/
+.omp/
+xcuserdata/
+.DS_Store

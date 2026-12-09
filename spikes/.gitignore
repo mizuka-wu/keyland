@@ -1,0 +1,41 @@
+# 这些目录是探索过程的实物:内核 / initramfs / rootfs / 镜像 / 跑起来的实例数据,
+# 加起来几个 GB,还含本机 token。默认**什么都不提交**,只放行脚本与说明。
+# 想留实物就显式 -f,别放开整类。
+/*
+!.gitignore
+!README.md
+!*/
+!*/*.md
+!*/*.sh
+!*/*.in
+!*/*.py
+!*/*.c
+!*/*.tsv
+!*/*.conf
+!*/*.service
+!*/*.swift
+!*/*.json
+!*Dockerfile*
+!vzboot/
+
+# 无论如何都不进:凭据与运行时垃圾
+*.env
+*.key
+*.pem
+*.sock
+*.pid
+*.log
+*.img
+*.cpio
+*.cpio.gz
+Package.resolved
+.build/
+work/
+data/
+db_data/
+state/
+run/
+logs/
+artifacts/
+attest*.json
+known_hosts
