@@ -8,7 +8,7 @@ swift test        # 约 80 s
 swift build -c release
 ```
 
-CI 跑 `swift build` + `swift test`(macos-14)。改完至少保证这两条绿。
+CI 跑 `swift build` + `swift test`(macOS runner)。改完至少保证这两条绿。
 
 ## 硬约定
 

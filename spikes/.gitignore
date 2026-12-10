@@ -4,6 +4,7 @@
 /*
 !.gitignore
 !README.md
+!NOTICE-upstream-docs.md
 !*/
 !*/*.md
 !*/*.sh
