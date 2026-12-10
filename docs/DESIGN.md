@@ -156,7 +156,7 @@ Infisical wire 兼容（S10 一手抓包，`spikes/s10/captured/`）：
 - 审计里 `reveal` 的 detail 带 `env=`：同名不同值的情况下只记名字等于没记。
 - socket 用 POSIX 手写（两条 accept 线程 + 串行 work 队列 ⇒ Vault 不并发），不引 Network.framework：只需要 bind/accept/定长体/写回/关闭，且 `Content-Length` 之外不支持 chunked（抓包确认 CLI 用 `Connection: close`）。头超 32 KiB、体超 1 MiB 直接拒。
 
-CLI：`keyland serve [--port N]`、`keyland url [--print-env]`、`keyland ssh-sock [--print-env]`、`keyland token [--rotate]`、`keyland unlock|lock NAME`、`keyland agent install|uninstall|status`。开机自启是**显式**的 `agent install`（往 `~/Library/LaunchAgents/com.keyland.agent.plist` 写，程序路径写死成 realpath 后的绝对路径，`KEYLAND_HOME` 与 dev KEK 开关原样带进 plist），不在 `init` 里偷偷塞。
+CLI：`keyland serve [--port N]`、`keyland url [--print-env]`、`keyland ssh-sock [--print-env]`、`keyland token [--rotate]`、`keyland unlock|lock NAME`、`keyland agent install|uninstall|status`。`--print-env` 模式**只打 `export` 行**（多一行裸 URL 就会被 zsh 当命令执行），失败路径一律走 stderr + 退出码 2，否则 `eval "$(...)"` 会被提示语打成语法错误。开机自启是**显式**的 `agent install`（往 `~/Library/LaunchAgents/com.keyland.agent.plist` 写，程序路径写死成 realpath 后的绝对路径，`KEYLAND_HOME` 与 dev KEK 开关原样带进 plist），不在 `init` 里偷偷塞。
 
 接官方 CLI 的正确姿势（0.45.19 实测；`-o` 是**输出文件名**不是格式！）：
 
@@ -331,3 +331,14 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 6. `unlock`/`lock` 的位置参数索引错了一位（`args.positional` 里已经不含命令名），永远报"缺 --name"。
 
 顺带：`addEphemeral` 先 `refresh()`，否则看不见库里已有的条目，`ssh-add` 同一把 key 会出现两条一模一样的身份。
+
+**发布准备（2026-12-10）**：写用户向文档（`README.md`、`docs/getting-started|cli|ssh-agent|infisical-compat|security-model|roadmap.md`、`SECURITY.md`、`CONTRIBUTING.md`）时定了条规矩：**文档里每条命令、每段输出都必须是实跑的**。于是把默认数据目录、launchd、官方 CLI 三条路全跑了一遍，抓到四条真的：
+
+1. `keyland status` 在**没建库的目录上会把库建出来**（构造 `Vault` 就 migrate 建表 + WAL），而那行"（未建库）"的判定取在 open 之后 ⇒ 永远打印"已建库"。现在先判断再打印，未建库只报目录与 KEK 去处并 `rc=2`，`openVault()` 里给 status 开的豁免一并删掉（不再需要）。
+2. `url --print-env` 先打一行裸 URL，`eval "$(keyland url --print-env)"` 会把 URL 当命令执行（zsh：`http://127.0.0.1:18080 is a virtual file`），而 help 里写着"能直接 eval"。改成只打 `export` 行；"agent 没在跑/是残骸"两种情况从 stdout 提示改成 stderr + 退出码 2。
+3. `--expires 2027-03-01` 按 UTC 解析、按本地显示 ⇒ `ls` 打 `2027-03-01 08:00:00`（东八区），看着像差一天。改成按本机时区解析（用户写日期想的是自己那儿的零点）。
+4. 兼容层只认 `/api/v1/projects/<id|slug>`，而新版 CLI 的 `projects get <slug>` 打 `/api/v1/projects/slug/<slug>` ⇒ `Project "work" doesn't exist`。三种寻址都认了，`testProjectDetailsAndIdentities` 补断言（总数仍 **96 例全绿**）。
+
+两条上游事实补档：`INFISICAL_URL_NO_UPDATE` 对 `secrets-manager projects|environments …` 不生效，会退回 CLI 配置文件里的域名（实测打到上次 spike 的 18080）⇒ 文档要求每条命令显式 `--domain`；`--projectId` 在新版已标 deprecated，推荐 `projects get <slug>`。
+
+审计现状核实：bearer 缺失/错误的 `401` 只有 `agent.log` 一行（`tcp GET /api/v4/secrets → 401 (bearer)`），**不进 `audit` 表**；这条连同 `agent.log` 轮转一起进了 M4。文档另有两处诚实修正：项目不存在时兼容层回的 `error` 码是 `SecretPathNotFound`（严格说不对，CLI 不看该字段）；`docs/security-model.md` 明确写了"防文件外流，不防同 uid 进程"。
