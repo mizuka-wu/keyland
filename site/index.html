@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<!-- 首页是手写的（文档页由 site/build.py 从 docs/*.md 生成）。
+     这里的终端输出与表格逐字来自 README.md，改 README 时记得同步。 -->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>keyland —— macOS 原生的 SSH 私钥 / token 保管器</title>
+<meta name="description" content="macOS 原生的 SSH 私钥 / token 保管器：值加密存在本机 SQLite，KEK 进登录钥匙串，并直接充当 OpenSSH 的 agent；顺带实现了 Infisical 的只读 wire 接口。">
+<link rel="icon" href="assets/keyland.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/keyland.css">
+</head>
+<body>
+<a class="skip" href="#top">跳到正文</a>
+<header class="top">
+  <a class="brand" href="index.html"><span class="mark"><svg xmlns="http://www.w3.org/2000/svg" class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.2"/><circle cx="12" cy="10.4" r="3.1"/><path d="M12 13.5v4.3"/><path d="M12 15.6h2.1"/></svg></span>keyland</a>
+  <nav class="nav">
+    <a href="index.html" aria-current="page">首页</a>
+    <a href="docs/getting-started.html">开始用</a>
+    <a href="docs/cli.html">命令</a>
+    <a href="docs/ssh-agent.html">当 SSH agent 用</a>
+    <a href="docs/infisical-compat.html">兼容 infisical</a>
+    <a href="docs/security-model.html">安全模型</a>
+    <a href="docs/roadmap.html">路线图</a>
+  </nav>
+</header>
+<div class="layout wide">
+<main id="top">
+<article>
+
+  <div class="hero">
+    <p class="kicker">macOS 14+ · 零第三方依赖 · Swift</p>
+    <h1>它自己就是自己的服务端</h1>
+    <p class="lead">macOS 原生的 SSH 私钥 / token 保管器。值加密存在本机 SQLite,主密钥(KEK)进登录钥匙串,并且<strong>直接充当 OpenSSH 的 agent</strong>——<code>SSH_AUTH_SOCK</code> 指过来,签名走 socket,私钥永远不落盘。顺带把 Infisical 的只读 wire 接口实现了,所以官方 <code>infisical</code> CLI 加个 <code>--domain</code> 就能读本机库。</p>
+    <div class="badges">
+      <a href="https://github.com/mizuka-wu/keyland" rel="noopener">源码 mizuka-wu/keyland</a>
+      <a href="https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml" rel="noopener">CI：96 例</a>
+      <a href="docs/getting-started.html">开始用</a>
+      <a href="docs/security-model.html">它防什么、不防什么</a>
+    </div>
+  </div>
+
+  <p class="lead">库里长这样（真实输出,哈希与时间是那次运行的）：</p>
+  <pre class="term" data-lang="text"><code>$ keyland ls
+KIND     PROJECT  ENV  NAME          HINT                                                SIZE                          UPDATED
+ssh_key  work     dev  id_work       SHA256:lveo0GsbzMAgM2N46TN7P8pMLxDzs08v4xF/+77KOEM  399 B                         2026-12-10 08:55:17
+token    work     dev  GITHUB_TOKEN  -                                                   25 B exp 2027-03-01 00:00:00  2026-12-10 08:55:17</code></pre>
+
+  <h2 id="quickstart">三百秒上手</h2>
+  <pre class="term" data-lang="zsh"><code>swift build -c release
+alias keyland="$PWD/.build/release/keyland"      # 或者拷到 /opt/homebrew/bin
+
+keyland init                                     # 建库 + KEK 进钥匙串 + default 项目
+printf 'ghp_你的token' | keyland add GITHUB_TOKEN --stdin --project work --expires 2027-03-01
+keyland add id_work --kind ssh_key --value-from-file ~/.ssh/id_ed25519 --project work
+ssh-keygen -y -f ~/.ssh/id_ed25519 &gt; /tmp/id_work.pub
+keyland verify ssh --name id_work --project work --pub /tmp/id_work.pub   # 三方指纹一致才算存对
+# 确认 agent 能签通之后,~/.ssh 里的原文件就可以自己删掉了 —— 这一步 keyland 不代劳
+
+keyland serve &amp;                                  # 常驻 agent（或 keyland agent install 开机自启）
+eval "$(keyland ssh-sock --print-env)"           # 设 SSH_AUTH_SOCK
+ssh-add -l                                       # 256 SHA256:lveo… keyland:work/dev/id_work (ED25519)
+ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没有私钥</code></pre>
+  <p>完整走法（含带口令的 key、多库、重装钥匙串）在 <a href="docs/getting-started.html">开始用</a>。</p>
+
+  <h2 id="faces">三条面</h2>
+  <div class="faces">
+    <div class="face">
+      <h3>agent 协议面</h3>
+      <p class="tag">&lt;数据目录&gt;/ssh.sock</p>
+      <p>说 OpenSSH 的 agent 协议,<code>ssh</code> / <code>git</code> / IDE 直接连。签名在进程内做,私钥不写盘。目前只把 ed25519 列出去。</p>
+    </div>
+    <div class="face">
+      <h3>只读 HTTP 面</h3>
+      <p class="tag">127.0.0.1:&lt;内核挑的端口&gt;</p>
+      <p>端口写进数据目录的 <code>port</code> 文件,凭据是 <code>keyland token</code> 显示的那条 bearer。实现了 Infisical 的只读 wire 接口,官方 CLI 能直接读。</p>
+    </div>
+    <div class="face">
+      <h3>存储面</h3>
+      <p class="tag">vault.db + 登录钥匙串</p>
+      <p>每项一把 DEK,两层 AES-256-GCM;<code>vault.db</code> 里只有密文。KEK 在钥匙串,account 按数据目录分区。</p>
+    </div>
+  </div>
+  <p>数据目录默认是 <code>~/Library/Application Support/keyland</code>,用 <code>KEYLAND_HOME</code> 可以换（多库并行、测试都靠它）。</p>
+
+  <h2 id="can">现在能干什么</h2>
+  <div class="tblwrap"><table>
+    <thead><tr><th></th><th></th></tr></thead>
+    <tbody>
+      <tr><td>存什么</td><td><code>kind=ssh_key</code>（OpenSSH / PEM 私钥,解析校验后自动记 SHA256 指纹）、<code>token</code>、<code>secret</code>;按项目 + 环境分组,支持到期日</td></tr>
+      <tr><td>加密</td><td>每项一把 DEK,两层 AES-256-GCM,<code>AAD</code> 绑 <code>item_id + version</code>;KEK 只在本机钥匙串,库文件里只有密文</td></tr>
+      <tr><td>当 OpenSSH agent 用</td><td><code>ssh.sock</code> 上说 agent 协议,<code>ssh</code> / <code>git</code> / IDE 直接连;带口令的私钥要先 <code>keyland unlock</code></td></tr>
+      <tr><td>给官方 CLI 读</td><td><code>infisical secrets-manager secrets export / run --domain=http://127.0.0.1:&lt;port&gt;</code> 拿到的是我们库里的值</td></tr>
+      <tr><td>审计</td><td>每次 <code>reveal / export / verify / 签名</code> 落一行,只记指纹与长度,不记明文</td></tr>
+      <tr><td>导出</td><td><code>keyland export ssh</code> 落成 <code>0600</code> 文件(已存在就拒绝),可选顺手 <code>ssh-add --apple-use-keychain</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout bad">
+    <h3>现在还不干什么(别踩)</h3>
+    <ul>
+      <li><strong>没有备份/恢复</strong>。库坏了或换机目前没办法,这条是 M4 的头一项(<a href="docs/roadmap.html">路线图</a>)。在此之前别把 keyland 当成唯一的私钥存放处。</li>
+      <li><strong>没有图形界面</strong>。菜单栏 UI 也在 M4。</li>
+      <li><strong>ssh agent 只签 ed25519</strong>。RSA / ECDSA 存得进、导得出,但 agent 不把它们列给 <code>ssh</code>(不列就不会被挑中),避免出现"看着能用、真用时报错"。</li>
+      <li>没有 <code>keyland run</code>(env 注入)、没有 <code>import</code>、没有剪贴板复制 —— 都还没写。</li>
+      <li>只有 macOS 14+。没有 Linux/Windows,没有 iOS。</li>
+      <li>没做 Developer ID 签名与公证。从源码自己编的人请看 <a href="docs/security-model.html">安全模型</a> 末尾:换构建会导致钥匙串重新弹窗。</li>
+    </ul>
+  </div>
+
+  <h2 id="docs">文档</h2>
+  <div class="tblwrap"><table>
+    <thead><tr><th>页面</th><th>讲什么</th></tr></thead>
+    <tbody>
+      <tr><td><a href="docs/getting-started.html">开始用</a></td><td>装、建库、存第一把 key、接 ssh、接 infisical CLI</td></tr>
+      <tr><td><a href="docs/cli.html">命令</a></td><td>每个子命令与参数,以及输出长什么样</td></tr>
+      <tr><td><a href="docs/ssh-agent.html">当 SSH agent 用</a></td><td>agent 协议支持到什么程度、带口令的 key 为什么要先 unlock</td></tr>
+      <tr><td><a href="docs/infisical-compat.html">兼容 infisical</a></td><td>哪些官方 CLI 命令能用、哪些命令改不动地址所以永远不能用</td></tr>
+      <tr><td><a href="docs/security-model.html">安全模型</a></td><td>防什么、不防什么,以及威胁边界的原话</td></tr>
+      <tr><td><a href="docs/roadmap.html">路线图</a></td><td>已完成/进行中/没做,和为什么是这个顺序</td></tr>
+      <tr><td><a href="https://github.com/mizuka-wu/keyland/blob/main/docs/DESIGN.md" rel="noopener">DESIGN</a> / <a href="https://github.com/mizuka-wu/keyland/blob/main/docs/RESEARCH.md" rel="noopener">RESEARCH</a></td><td>as-built 设计文档（含踩过的坑与验收记录）与上游调研档案,只在仓库里</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="build">从源码构建</h2>
+  <pre class="term" data-lang="zsh"><code>swift build              # debug
+swift test               # 96 例,全绿约 80 s
+swift build -c release   # .build/release/keyland</code></pre>
+  <p>零第三方 SwiftPM 依赖:<code>SQLite</code> 走系统库(<code>Sources/CSQLite</code> 的 modulemap),加密走 <code>CryptoKit</code>(AES-GCM / HKDF / Curve25519)+ <code>CommonCrypto</code>(AES-CTR、PBKDF2)。理由是这是管密钥的东西,不想把供应链当信任边界的一部分。</p>
+
+  <footer class="foot">
+    <p>MIT 许可。<code>spikes/r1/envars.md</code>、<code>spikes/r1/hard.md</code> 是 Infisical 官方文档的逐字转载,<a href="https://github.com/mizuka-wu/keyland/blob/main/spikes/NOTICE-upstream-docs.md" rel="noopener">来源与许可证</a>也在那儿。</p>
+    <p>这个站点没有一行 JavaScript、没有外部字体、不请求任何第三方资源;文档页由仓库里的 <code>docs/*.md</code> 生成,所以它跟代码同一个 commit。</p>
+  </footer>
+</article>
+</main>
+</div>
+</body>
+</html>

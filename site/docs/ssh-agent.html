@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!-- 由 site/build.py 从 docs/ssh-agent.md 生成。改文档，然后跑 `python3 site/build.py`；
+     直接改这个文件的话，下次生成就会被覆盖。 -->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>当 OpenSSH 的 agent 用 · keyland</title>
+<meta name="description" content="SSH_AUTH_SOCK 行为细节 —— keyland 文档：当 SSH agent 用">
+<link rel="icon" href="../assets/keyland.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/keyland.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html"><span class="mark"><svg class="glyph" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="keyland">
+  <rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.2"/>
+  <circle cx="12" cy="10.4" r="3.1"/>
+  <path d="M12 13.5v4.3"/>
+  <path d="M12 15.6h2.1"/>
+</svg></span>keyland</a>
+  <nav class="nav"><a href="getting-started.html">开始用</a> <a href="cli.html">命令</a> <a href="ssh-agent.html">当 SSH agent 用</a> <a href="infisical-compat.html">兼容 infisical</a> <a href="security-model.html">安全模型</a> <a href="roadmap.html">路线图</a></nav>
+</header>
+<div class="layout">
+  <aside class="side">
+    <h2>文档</h2>
+    <ul class="docnav"><li><a href="getting-started.html">开始用</a></li><li><a href="cli.html">命令</a></li><li><a href="ssh-agent.html" aria-current="page">当 SSH agent 用</a></li><li><a href="infisical-compat.html">兼容 infisical</a></li><li><a href="security-model.html">安全模型</a></li><li><a href="roadmap.html">路线图</a></li></ul>
+        <h2>本页</h2>
+    <ul class="toc"><li><a href="#支持的到什么地方">支持的到什么地方</a></li><li><a href="#只签-ed25519">只签 ed25519</a></li><li><a href="#带口令的私钥-必须先-unlock">带口令的私钥:必须先 unlock</a></li><li><a href="#用起来长什么样">用起来长什么样</a></li><li><a href="#出问题先看这几条">出问题先看这几条</a></li></ul>
+  </aside>
+  <main>
+    <article><h1 id="当-openssh-的-agent-用">当 OpenSSH 的 agent 用</h1>
+<p><code>keyland serve</code> 在数据目录里开一个 <code>ssh.sock</code>(0600),上面说的是 <strong>OpenSSH 的 agent 协议</strong>,不是 HTTP。把它指过去就行:</p>
+<pre class="term" data-lang="zsh"><code>eval "$(keyland ssh-sock --print-env)"    # export SSH_AUTH_SOCK="…/ssh.sock"</code></pre>
+<p><code>ssh</code>、<code>git</code>、IDE、<code>ssh-add</code> 说的都是这个协议,它们不需要知道背后是 keyland。</p>
+<h2 id="支持的到什么地方">支持的到什么地方</h2>
+<div class="tblwrap"><table><thead><tr><th>消息</th><th>行为</th></tr></thead><tbody><tr><td><code>SSH2_AGENTC_REQUEST_IDENTITIES</code></td><td>列库里可签的 <code>ssh_key</code> 条目 + <code>ssh-add</code> 临时加进来的,comment 是 <code>keyland:&lt;项目&gt;/&lt;环境&gt;/&lt;名字&gt;</code></td></tr><tr><td><code>SSH2_AGENTC_SIGN_REQUEST</code></td><td><strong>只签 ed25519</strong>。<code>flags</code> 里带确认位的一律拒(不做确认式签名)</td></tr><tr><td><code>SSH2_AGENTC_ADD_IDENTITY</code></td><td>收进<strong>临时表</strong>(内存,不落库),<code>ssh-add &lt;库里没有的文件&gt;</code> 就是这个效果</td></tr><tr><td><code>SSH2_AGENTC_REMOVE_IDENTITY</code></td><td>撤临时表里的那条</td></tr><tr><td><code>SSH2_AGENTC_REMOVE_ALL_IDENTITIES</code></td><td><strong>只清临时表</strong>,库里的条目一条都不会少</td></tr><tr><td><code>SSH2_AGENTC_EXTENSION</code>(含 <code>session-bind@openssh.com</code>)</td><td>回 <code>SSH_AGENT_EXTENSION_FAILURE</code></td></tr><tr><td><code>SSH2_AGENTC_ADD_IDENTITY_CONSTRAINED</code></td><td>拒(不支持约束,不假装收下)</td></tr><tr><td>其它未知消息</td><td>回 <code>SSH_AGENT_FAILURE</code>,<strong>不断连接</strong>(真客户端会在同一条连接上继续问别的)</td></tr></tbody></table></div>
+<p>帧格式按上游:<code>uint32 长度 + payload</code>,长度不含自己;<code>IDENTITIES_ANSWER</code> 的条目数是 <code>uint32</code>。这些看着是细节,但漏掉长度头的话 <code>ssh-add -l</code> 立刻 <code>invalid format</code>——M3 真的踩过,测试里也留了一条真 socket 往返(<code>SSHAgentSocketTests</code>)。</p>
+<p><code>session-bind</code> 为什么诚实拒绝:客户端认证成功后问这个,是让 agent 验一次服务器对 session id 的签名,好喂 <code>restrict-destination</code> 的<strong>目标约束</strong>。我们连约束都不支持,没有可喂的东西,所以回扩展失败;<code>ssh</code> 对这个失败是无感的,认证照常完成(实测)。</p>
+<h2 id="只签-ed25519">只签 ed25519</h2>
+<p>RSA / ECDSA 的签名要手写字节布局(<code>ssh-rsa</code> blob、<code>SecKeyCreateSignature</code> 的 DER↔raw 转换),写错一位就是"看起来能用、真用时报错"。所以现在的策略是<strong>干脆不把它们列给 <code>ssh</code></strong>:库里存得进、<code>keyland export ssh</code> 导得出,但 agent 不列 —— 不列就不会被挑中,不会出现半支持状态。要临时用 rsa key,<code>ssh-add</code> 那个文件即可(进临时表,<code>keyland status</code> 会显示"另有 N 条")。</p>
+<h2 id="带口令的私钥-必须先-unlock">带口令的私钥:必须先 unlock</h2>
+<p>不是实现取巧,是格式使然:openssh 新格式私钥加了口令后,连公钥部分的密钥标量都是加密的(bcrypt-PBKDF + aes256-ctr),没有口令就推不出公钥 —— 而"列身份"这一步就要给公钥。所以:</p>
+<pre class="term" data-lang="text"><code>$ keyland unlock id_work
+口令：
+可以签了 ✓ 到期 2026-12-10 10:02:11（到期后 agent 自己收回）</code></pre>
+<ul><li>口令四种给法:<code>--stdin</code>、<code>--passphrase-from-file P</code>、<code>--passphrase-from-env V</code>、交互式输入(推荐,别写进参数)。</li><li><code>--ttl 秒</code> 决定内存里留多久,到期 agent 自己收回;<code>keyland lock id_work</code> 立刻收回。</li><li>锁着的时候 <code>ssh</code> 的表现是 <code>Permission denied (publickey)</code> —— 因为那条身份根本没被列出去。</li><li>解锁状态是<strong>每条</strong>独立的,不是全局开关。审计里对应 <code>agent_unlock</code> / <code>agent_lock</code>。</li></ul>
+<h2 id="用起来长什么样">用起来长什么样</h2>
+<pre class="term" data-lang="text"><code>$ keyland status | tail -4
+ssh     在听 /Users/wuyiwei/Library/Application Support/keyland/ssh.sock
+条目                指纹                                                  状态
+work/dev/id_work  SHA256:lYQyuPm+Wb7Q8BbHTp/JZAsEPhYb+ubBF2mvQV6BD7A  可签
+
+$ ssh-add -l
+256 SHA256:lYQyuPm+Wb7Q8BbHTp/JZAsEPhYb+ubBF2mvQV6BD7A keyland:work/dev/id_work (ED25519)</code></pre>
+<p>真机验过的组合(服务端是容器里的 alpine + openssh sshd,听 <code>127.0.0.1:2222</code>,<code>PasswordAuthentication no</code>,只放公钥):</p>
+<div class="tblwrap"><table><thead><tr><th>场景</th><th>结果</th></tr></thead><tbody><tr><td><code>SSH_AUTH_SOCK=… ssh -p 2222 root@127.0.0.1</code></td><td>认证成功,<code>~/.ssh</code> 里没有任何私钥文件</td></tr><tr><td>launchd 起的 agent + 真钥匙串 KEK</td><td>同上(<code>keyland agent install</code> 那条路)</td></tr><tr><td>带口令的 key,锁着</td><td><code>Permission denied (publickey)</code></td></tr><tr><td>带口令的 key,<code>unlock</code> 后</td><td>认证成功;<code>lock</code> 之后又 <code>Permission denied</code></td></tr><tr><td><code>ssh-add &lt;库里已有的 key&gt;</code></td><td>不产生重复身份</td></tr><tr><td><code>ssh-add -D</code></td><td>客户端固定打 <code>All identities removed.</code> —— 那句是 <code>ssh-add</code> 的措辞,和后端删了什么无关</td></tr></tbody></table></div>
+<h2 id="出问题先看这几条">出问题先看这几条</h2>
+<ul><li><strong><code>ssh-add -l</code> 说 <code>invalid format</code></strong>:你指的 socket 不是 keyland 的(或者压根没有 agent 在听)。<code>keyland status</code> 看 <code>ssh 在听 …</code> 那行。</li><li><strong><code>Permission denied (publickey)</code></strong>:先 <code>keyland status</code> 看那条身份是不是"可签";带口令的先 <code>keyland unlock</code>。</li><li><strong><code>keyland agent install</code> 之后没有 socket、<code>agent.log</code> 一个字不写</strong>:<code>pgrep -x SecurityAgent</code> 有进程就是钥匙串弹窗被卡住 —— 你重新编译过二进制,CDHash 变了,老条目的 ACL 不认它。处置在 <a href="security-model.html">security-model.md</a>。</li><li><strong>同一数据目录起第二个 agent</strong> 会失败:<code>flock(agent.lock)</code> 保证全系统一个 agent 摸同一个库。</li></ul></article>
+    <footer class="pgfoot">
+      <p>这一页由 <code>docs/ssh-agent.md</code> 生成 · 代码与文档同在
+        <a href="https://github.com/mizuka-wu/keyland" rel="noopener">mizuka-wu/keyland</a>。</p>
+    </footer>
+  </main>
+</div>
+</body>
+</html>
