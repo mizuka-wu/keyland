@@ -180,8 +180,14 @@ final class APITests: XCTestCase {
                                          token: bearer), transport: .tcp)
         XCTAssertEqual(byID.status, 200)
         XCTAssertEqual(try JSON.parse(byID.body)["project"]?["slug"]?.stringValue, "web")
+        // 新版 CLI 用 `slug/<slug>` 寻址（projects get <slug> 打的是这个形状）
+        let bySlugPath = router.handle(request("GET", "/api/v1/projects/slug/web", token: bearer), transport: .tcp)
+        XCTAssertEqual(bySlugPath.status, 200)
+        XCTAssertEqual(try JSON.parse(bySlugPath.body)["project"]?["slug"]?.stringValue, "web")
         let noEnv = router.handle(request("GET", "/api/v1/projects/nothing", token: bearer), transport: .tcp)
         XCTAssertEqual(noEnv.status, 404)
+        XCTAssertEqual(router.handle(request("GET", "/api/v1/projects/slug/nothing", token: bearer),
+                                     transport: .tcp).status, 404)
 
         let me = router.handle(request("GET", "/api/v1/identities/details", token: bearer), transport: .tcp)
         XCTAssertEqual(me.status, 200)

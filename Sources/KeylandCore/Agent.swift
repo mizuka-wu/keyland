@@ -100,7 +100,11 @@ public struct AgentRouter {
         }
         if req.method == "GET", path.hasPrefix("/api/v1/projects/"),
            path.count > "/api/v1/projects/".count {
-            return projectDetails(String(path.dropFirst("/api/v1/projects/".count)))
+            // 寻址有三种：裸 id、裸 slug，以及新版 CLI 的 `slug/<slug>`
+            // （`infisical secrets-manager projects get work` 打的就是最后这种）。
+            var ref = String(path.dropFirst("/api/v1/projects/".count))
+            if ref.hasPrefix("slug/") { ref = String(ref.dropFirst("slug/".count)) }
+            return projectDetails(ref)
         }
         if req.method == "GET", path == "/api/v1/projects" {
             do {

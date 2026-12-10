@@ -73,7 +73,9 @@ func parseArgs(_ args: [String]) -> ParsedArgs {
 func parseDate(_ s: String) -> Int? {
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = TimeZone(identifier: "UTC")
+    // 按本机时区解析：写 --expires 2027-03-01 想的是自己那儿的 3 月 1 号零点。
+    // 按 UTC 解析的话，东八区 `ls` 会显示 `2027-03-01 08:00:00`，看着像差了一天。
+    f.timeZone = TimeZone.current
     f.dateFormat = "yyyy-MM-dd"
     guard let d = f.date(from: s) else { return nil }
     return Int(d.timeIntervalSince1970)
@@ -273,7 +275,8 @@ let bearerProvider = Bearers.fromEnvironment(dataDir: paths.dir)
 if let w = keyProvider.warning { note("警告：\(w)") }
 
 func openVault() -> Vault {
-    if command != "init", command != "status", !paths.isInitialized {
+    // status 自己先判过未建库，不会走到这（见 case "status"）。
+    if command != "init", !paths.isInitialized {
         fail("\(paths.dir.path) 还没建库，先跑：keyland init")
     }
     do {
@@ -330,8 +333,15 @@ func dispatch() throws {
         out("下一步：printf 'ghp_xxx' | keyland add GITHUB_TOKEN --stdin；keyland serve")
 
     case "status":
+        // status 是只读诊断。Vault 一构造就 migrate（建表 + WAL），所以没建库时
+        // 必须先判断再打印，否则"未建库"这行是自己骗自己。
+        if !paths.isInitialized {
+            out("数据目录 \(paths.dir.path)  （未建库）")
+            out("KEK     \(keyProvider.description)")
+            fail("\(paths.dir.path) 还没建库，先跑：keyland init")
+        }
         let vault = openVault()
-        out("数据目录 \(paths.dir.path)  （\(paths.isInitialized ? "已建库" : "未建库")）")
+        out("数据目录 \(paths.dir.path)  （已建库）")
         out("KEK     \(vault.kekSource)")
         out("install \(vault.installId ?? "?")")
         out("条目    \(try vault.itemCount())")
@@ -427,22 +437,27 @@ func dispatch() throws {
 
     case "url":
         let vault = openVault()
+        let asEnv = args.bool("print-env")
         // port 文件可能是残骸（agent 被 kill -9），所以必须探活再报地址
         guard let port = (try? vault.agentPort()) ?? nil, port > 0 else {
-            out("(agent 没在跑：keyland serve)")
-            break
+            if !asEnv { out("(agent 没在跑：keyland serve)") }
+            fail("agent 没在跑，先 keyland serve")
         }
-        if AgentService.probeTCP(port: port) {
-            out("http://127.0.0.1:\(port)")
-            if args.bool("print-env") {
-                guard let bearer = try? vault.apiBearer(), bearer.isEmpty == false else {
-                    fail("port 文件说 agent 在 \(port)，但钥匙串里没有 bearer（跑 keyland init）")
-                }
-                out("export INFISICAL_URL_NO_UPDATE=http://127.0.0.1:\(port)/api")
-                out("export INFISICAL_TOKEN=\(bearer)")
+        guard AgentService.probeTCP(port: port) else {
+            if !asEnv { out("(port 文件说该在 127.0.0.1:\(port)，但连不上 —— agent 掉了，那是残骸)") }
+            fail("127.0.0.1:\(port) 连不上，agent 掉了（重跑 keyland serve）")
+        }
+        if asEnv {
+            // `eval "$(keyland url --print-env)"` 是这个模式唯一的用法：只能打 export 行。
+            // 多打一行裸 URL 就会被 zsh 当命令执行（"... is a virtual file"），
+            // 括号提示语同理会把 eval 打成语法错误 —— 所以失败路径一律走 fail（stderr）。
+            guard let bearer = try? vault.apiBearer(), bearer.isEmpty == false else {
+                fail("port 文件说 agent 在 \(port)，但钥匙串里没有 bearer（跑 keyland init）")
             }
+            out("export INFISICAL_URL_NO_UPDATE=http://127.0.0.1:\(port)/api")
+            out("export INFISICAL_TOKEN=\(bearer)")
         } else {
-            out("(port 文件说该在 127.0.0.1:\(port)，但连不上 —— agent 掉了，那是残骸)")
+            out("http://127.0.0.1:\(port)")
         }
 
     case "token":
