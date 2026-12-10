@@ -10,6 +10,8 @@ swift build -c release
 
 CI 跑 `swift build` + `swift test`(macOS runner)。改完至少保证这两条绿。
 
+改了 `docs/*.md` 之后跑 `python3 site/build.py`,把生成的 `site/docs/*.html` 一起提交——文档站故意不带构建工具链,Pages 的 workflow 只负责上传 `site/`,所以生成物必须入库,否则线上就是旧的。首页 `site/index.html` 与 `site/404.html` 是手写的,里面的终端输出是从 README 抄的,改 README 时记得同步。
+
 ## 硬约定
 
 - **零第三方 SwiftPM 依赖。** 这是管密钥的东西,不想把供应链划进信任边界。需要新能力时先看系统库能不能给:`CryptoKit`(AES-GCM/HKDF/Curve25519/NIST 曲线)、`CommonCrypto`(AES-CTR、PBKDF2、SHA-512)、系统 `sqlite3`。真给不了,就先在 issue 里说,别直接加依赖。

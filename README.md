@@ -11,6 +11,8 @@ token    work     dev  GITHUB_TOKEN  -                                          
 
 ![CI](https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml/badge.svg)
 
+文档站：<https://mizuka-wu.github.io/keyland/>（跟仓库同一个 commit,内容由下面的 `docs/*.md` 生成）。
+
 ## 三百秒上手
 
 ```zsh
