@@ -52,14 +52,16 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令;�
 | 当 OpenSSH agent 用 | `~/.ssh` 清空之后 `ssh-add -l` 仍列出身份、`ssh -T` 认证成功;每次签名一行审计 |
 | 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值(json / dotenv / yaml 都对得上官方 Go CLI 的格式) |
 | 整库备份 | `keyland backup` 出 `.klb`(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器逐条校验后写库,动手前自动留一份 pre-restore;口令可托管进钥匙串(`--no-keychain` 关掉,`--icloud-sync` 才跟着换机器) |
+| 菜单栏 | `keyland ui run`:列表 / 打字搜索 / 点一行复制(默认 15 秒后清掉剪贴板,且只在内容仍是自己时清),到期条目单列一组标"还剩 3 天 / 已过期 2 天" |
+| 到期提醒与定期清理 | `keyland serve` / `ui run` 里的 30 秒 tick 扫 `job` 表:还剩 7 天 / 1 天 / 已过期 各提醒一次(不刷屏,续期后重新提醒),备份按保留数剪(本地 14、云端 7);`keyland jobs ls \| run` 手跑 |
 | 审计 | 每次签名 / 读取 / 备份 / 恢复 / 读托管口令落一行,只记指纹、字节数、文件名、口令来源,不记明文也不记口令 |
 
 ## 现在还不干什么(别踩)
 
-- **没有图形界面**。菜单栏 UI 在 M4,现在只有 CLI。
+- **到期提醒在裸二进制里只能打印。** `UNUserNotificationCenter` 硬要 bundle identifier,所以真通知要跑打包好的 `Keyland.app`(还没打包,见 [docs/roadmap.md](docs/roadmap.md));没打包时 `ui run` 在菜单里明写"通知不可用",`serve` 与 `keyland jobs run` 把该发的打印出来 —— 不静默丢掉。
 - **兼容面只读。** 官方 `infisical` CLI 的写命令(`set / create / update / delete / revoke`)打过来会明确报不支持,不会静默丢弃——`--domain` 的 base URL 会被拼死成 `/api/v1/...`,`--url` 又同时决定身份端点,所以"把写改道到别的 host"这种绕法结构上不成立([docs/infisical-compat.md](docs/infisical-compat.md))。
 - **ssh agent 只签 ed25519**。RSA / ECDSA 存得进、导得出,但 agent 不把它们列给 `ssh`(不列就不会被挑中),避免出现"看着能用、真用时报错"。
-- 没有 `keyland run`(env 注入)、没有 `import`、没有剪贴板复制 —— 都还没写。
+- 没有 `keyland run`(env 注入)、没有 `import`、没有生成器(`ghp_` / `AKIA` 那种一键生成)—— 都还没写。
 - 只有 macOS 14+,且**没做 Developer ID 签名与公证**:未签名二进制的 Keychain ACL 认 CDHash,重新编译一次就会导致钥匙串重新弹窗(处置办法写在 [docs/security-model.md](docs/security-model.md) 末尾)。没有 Linux/Windows,没有 iOS。
 
 ## 装与测

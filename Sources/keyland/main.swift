@@ -253,7 +253,7 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
   keyland export ssh --name NAME [--dest ~/.ssh/NAME] [--force] [--ssh-add|--ssh-add-plain]
   keyland verify ssh --name NAME --pub PATH     拿 OpenSSH 自己算的公钥对指纹
   keyland audit [--limit N]                     谁在什么时候取过什么
-  keyland serve [--port N]                       前台起 agent：127.0.0.1 上的 Infisical 兼容只读面 + agent.sock + ssh.sock
+  keyland serve [--port N] [--tick 30]           前台起 agent：127.0.0.1 上的 Infisical 兼容只读面 + agent.sock + ssh.sock
   keyland url [--print-env]                      agent 地址（--print-env 连 export 行一起打，能直接 eval）
   keyland token [--rotate]                       HTTP bearer
   keyland agent install|uninstall|status          开机自启（~/Library/LaunchAgents/com.keyland.agent.plist）
@@ -273,9 +273,24 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
   keyland recovery [ls | show NAME | rm NAME]     本机托管的恢复口令(默认 ls)
 
 菜单与到期：
+  keyland ui run [--copy-ttl 15] [--port N] [--tick 30]
+                                                菜单栏(列表/搜索/复制)+ 就地起 agent：它就是 serve 的宿主
   keyland ui dump [--json] [--query Q] [--now TS] [--ssh]
-                                                菜单栏的 view-model：列表/搜索/到期。GUI 没起来也能看，
-                                                CI 就靠它验收；--now 钉时间，--ssh 才问 ssh 身份状态
+                                                菜单栏的 view-model，没 GUI 也能看；CI 靠它验收
+  keyland ui smoke [--open] [--query Q] [--click NAME] [--print-menu]
+                   [--stay N] [--copy-ttl S] [--port N]
+                                                渲染层的验收口：填搜索框、弹菜单、点一行都脚本化，
+                                                菜单打成文本，剪贴板与审计留给外面的命令去查。
+                                                --open 才真弹菜单（--stay 秒后自己收，默认 2，
+                                                那段时间是给截图用的）；--click 只触发那一行的动作，
+                                                要弹开着点就 --open --click 一起给
+
+定期 job（没有队列，就一张 job 表；serve / ui run 里那个 tick 跑的是这两个）：
+  keyland jobs ls [--now TS]                    排期、试了几次、上次失败的原因
+  keyland jobs run [--now TS]                   把到点的 job 立刻跑一遍。到期提醒在命令行这一侧是
+                                                打印出来的（真通知要跑打包好的 Keyland.app）；
+                                                到期扫描 6 小时一轮、备份清理一周一轮，
+                                                7 天 / 1 天 / 已过期 三档各提醒一次，不刷屏
 
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
@@ -318,6 +333,92 @@ func openVault() -> Vault {
 }
 
 let projectSlug = args.flag("project") ?? "default"
+
+/// flock 的 fd。纯裸 fd，Swift 不会替我们关，进程活着锁就在；留着只为看得明白。
+private var agentLockFD: Int32 = -1
+
+/// `serve` 的启动顺序，`ui run` 也走它 —— §2 说 ".app 就是 serve 的宿主"，两种模式共用一份
+/// 装配代码，省得以后只改一边（比如多开一条 socket）留下另一种模式不知道。
+/// 返回 nil = 这个数据目录已经有 agent 在跑（锁没抢到），调用方自己决定怎么说。
+func startRuntime(portFlag: String?) -> (vault: Vault, keyring: VaultKeyring, service: AgentService, jobs: JobRunner)? {
+    let vault = openVault()
+    let bearer: String
+    do {
+        bearer = try vault.ensureAPIBearer()
+    } catch let e as KeylandError {
+        fail("API bearer 拿不到：\(e.message)（跑一次 keyland init）")
+    } catch {
+        fail("API bearer 拿不到：\(error)")
+    }
+    let port = UInt16(portFlag ?? "0") ?? 0
+    guard portFlag == nil || port != 0 else { fail("--port 得是 1-65535") }
+
+    // 同一数据目录只允许一个 agent；flock 挂在 fd 上，进程死了锁自己没
+    let lockFD = open(paths.lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+    guard lockFD >= 0 else { fail("开 \(paths.lockURL.path) 失败：\(String(cString: strerror(errno)))") }
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.lockURL.path)
+    guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return nil }
+    agentLockFD = lockFD
+    do { try paths.ensure() }
+    catch let e as KeylandError { fail(e.message) }
+    catch { fail("建数据目录失败：\(error)") }
+
+    // 钥匙环是 ssh.sock 与自家面共用的：解锁一次，两边都看得见
+    let keyring = VaultKeyring(vault: vault)
+    keyring.onNote = { note($0) }
+    let router = AgentRouter(vault: vault, bearer: bearer, keyring: keyring)
+    let config = AgentService.Config(port: port, socketPath: paths.agentSocketURL.path,
+                                     portFilePath: paths.portURL.path, lockPath: paths.lockURL.path,
+                                     sshSocketPath: paths.sshSocketURL.path)
+    let service: AgentService
+    do {
+        service = try AgentService(router: router, config: config, keyring: keyring)
+    } catch let e as KeylandError {
+        fail(e.message)
+    } catch {
+        fail("起监听失败：\(error)")
+    }
+    service.onLog = { note($0) }
+    // 定期 job 的执行器。通知中心在没有 bundle id 的进程里用不了（§6.2），那种情况下退到
+    // 打印 —— launchd 跑的话就落在 agent.log 里，不是静默丢掉。
+    let notifier: any Notifier = CenterNotifier.available ? CenterNotifier() : PrintNotifier()
+    let jobs = JobRunner(vault: vault,
+                         backups: BackupStore(paths: paths, installTag: vault.installId ?? ""),
+                         notifier: notifier,
+                         log: { note($0) })
+    return (vault, keyring, service, jobs)
+}
+
+/// `--tick` 的读法：默认 30 秒（§2），下限 1 秒是给验收用的（等半分钟才能证明 tick 会跑，
+/// 那条验收就没人跑）。
+private func tickSeconds(_ raw: String?) -> Int {
+    guard let raw else { return 30 }
+    guard let n = Int(raw), n >= 1 else { fail("--tick 要的是秒数（至少 1）") }
+    return n
+}
+
+/// 定时器必须有个长命的东西拿着：`DispatchSource` 一出作用域就被释放（§14 M2 里信号源
+/// 踩过同一个坑，那次的后果是 `kill -TERM` 都弄不死 agent）。
+private var jobTimer: DispatchSourceTimer?
+
+/// 给常驻进程装 job 的 tick。跑 job 这件事必须挪到 agent 那条串行队列上 —— `Vault`
+/// 不加锁（§6.2），两个线程同时摸它是会出事的。
+private func attachJobTick(_ runner: JobRunner, service: AgentService, interval: Int) {
+    let src = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+    // 第一次不立刻跑：起进程的时候 agent 自己那摊事更要紧
+    src.schedule(deadline: .now() + Double(interval), repeating: Double(interval), leeway: .seconds(2))
+    src.setEventHandler {
+        do { _ = try service.onWork { try runner.tick() } }
+        catch { note("job 这一轮没跑成：\(error)") }
+    }
+    src.resume()
+    jobTimer = src
+}
+
+private func detachJobTick() {
+    jobTimer?.cancel()
+    jobTimer = nil
+}
 
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
@@ -417,50 +518,22 @@ func dispatch() throws {
             }
             break
         }
-        let vault = openVault()
-        let bearer: String
-        do {
-            bearer = try vault.ensureAPIBearer()
-        } catch let e as KeylandError {
-            fail("API bearer 拿不到：\(e.message)（跑一次 keyland init）")
-        } catch {
-            fail("API bearer 拿不到：\(error)")
-        }
-        let port = UInt16(args.flag("port") ?? "0") ?? 0
-        guard args.flag("port") == nil || port != 0 else { fail("--port 得是 1-65535") }
-
-        // 同一数据目录只允许一个 agent；flock 挂在 fd 上，进程死了锁自己没
-        let lockFD = open(paths.lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard lockFD >= 0 else { fail("开 \(paths.lockURL.path) 失败：\(String(cString: strerror(errno)))") }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.lockURL.path)
-        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+        guard let rt = startRuntime(portFlag: args.flag("port")) else {
             fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）；先 keyland agent status")
         }
-        do { try paths.ensure() } catch let e as KeylandError { fail(e.message) }
-
-        // 钥匙环是 ssh.sock 与自家面共用的：解锁一次，两边都看得见
-        let keyring = VaultKeyring(vault: vault)
-        keyring.onNote = { note($0) }
-        let router = AgentRouter(vault: vault, bearer: bearer, keyring: keyring)
-        let config = AgentService.Config(port: port, socketPath: paths.agentSocketURL.path,
-                                         portFilePath: paths.portURL.path, lockPath: paths.lockURL.path,
-                                         sshSocketPath: paths.sshSocketURL.path)
-        let service: AgentService
-        do {
-            service = try AgentService(router: router, config: config, keyring: keyring)
-        } catch let e as KeylandError {
-            fail(e.message)
-        } catch {
-            fail("起监听失败：\(error)")
-        }
-        service.onLog = { note($0) }
+        let service = rt.service
         out("keyland agent 起在 http://127.0.0.1:\(service.boundPort)（UDS \(paths.agentSocketURL.path)）")
         out("Infisical 兼容面：--domain http://127.0.0.1:\(service.boundPort) + INFISICAL_TOKEN=keyland token")
         out("OpenSSH agent：eval \"$(keyland ssh-sock --print-env)\"  （只签 ed25519；带口令的先 keyland unlock）")
         out("Ctrl-C 停")
+        let tick = tickSeconds(args.flag("tick"))
+        try service.onWork { try rt.jobs.prepare() }
+        attachJobTick(rt.jobs, service: service, interval: tick)
+        out("定期 job：每 \(tick) 秒扫一次 job 表（到期提醒 / 备份清理），排期看 keyland jobs ls")
         // Ctrl-C / kill / launchd bootout 都得走 stop()：撤 socket 与 port 文件，别留下没人听的 socket
         service.handleSignals()
         service.run()
+        detachJobTick()
         service.stop() // 可能是信号线程先起的头，这里等它把 socket 与 port 文件收干净
         out("停了")
 
@@ -826,8 +899,8 @@ func dispatch() throws {
             lines.append("口令没记在 keyland 里。忘了就谁也解不开这份备份,包括 keyland 自己。")
         }
         if args.flag("out") == nil {
-            let keep = Int(args.flag("keep") ?? "14") ?? 14
-            let cloudKeep = Int(args.flag("cloud-keep") ?? "7") ?? 7
+            let keep = Int(args.flag("keep") ?? "\(BackupRetention.local)") ?? BackupRetention.local
+            let cloudKeep = Int(args.flag("cloud-keep") ?? "\(BackupRetention.cloud)") ?? BackupRetention.cloud
             if args.bool("cloud") {
                 if let cloud = try store.copyToCloud(written, keep: cloudKeep) {
                     lines.append("也放进 iCloud Drive 了:\(cloud.path)(云端留 \(cloudKeep) 份)")
@@ -948,24 +1021,124 @@ func dispatch() throws {
             }
         }
 
-    case "ui":
-        // 菜单栏的 view-model。GUI 没起来时也能看:这就是「列表 / 搜索 / 到期」三件事的
-        // 无头验收口(DESIGN §6.2)—— CI 里没屏幕,靠它判 UI 逻辑对不对。
-        guard args.positional.isEmpty || args.positional[0] == "dump" else {
-            fail("ui 只认 dump（--json / --query Q / --now TS / --ssh）")
-        }
+    case "jobs":
+        // 定期 job（§2）。`serve` / `ui run` 里那个 tick 跑的就是这一套；这里给的是能手跑、
+        // 能在 CI 里钉住的那一面。不抢 flock：同一数据目录里多个进程同时醒着是允许的，
+        // 谁把那一行从 pending 改成 running 谁跑（Jobs.swift）。
         let vault = openVault()
+        let sink = CollectedNotifier()
+        let runner = JobRunner(vault: vault,
+                               backups: BackupStore(paths: paths, installTag: vault.installId ?? ""),
+                               notifier: sink,
+                               log: { _ in })   // tick 把行返回给我们了，别再从 note() 重复打一遍
+        let sub = args.positional.first ?? "ls"
         let now = args.flag("now").flatMap { Int($0) } ?? Util.now()
-        if let raw = args.flag("now"), Int(raw) == nil { fail("--now 要的是 unix 秒：\(raw)") }
-        // --ssh 才问 ssh 状态:SSHKeyring.status() 会顺手把过了 TTL 的 unlock 收掉
-        // (跟 agent 的周期清理是同一个函数),所以不加 flag 就不碰那部分状态。
-        let keyring = args.bool("ssh") ? VaultKeyring(vault: vault) : nil
-        let model = try MenuModel.build(vault: vault, keyring: keyring, now: now,
-                                       query: args.flag("query"))
-        if args.bool("json") {
-            out(String(decoding: model.json.serialized(pretty: true), as: UTF8.self))
+        switch sub {
+        case "ls":
+            try runner.prepare(now: now)
+            var rows = [["KIND", "STATUS", "RUN AT", "ATTEMPTS", "LAST ERROR"]]
+            for j in try vault.allJobs() {
+                rows.append([j.kindRaw, j.status.rawValue, iso(j.runAt), String(j.attempts), j.lastError ?? "-"])
+            }
+            out(columnar(rows))
+        case "run":
+            try runner.prepare(now: now)
+            let lines = try runner.tick(now: now)
+            if lines.isEmpty {
+                let next = try vault.allJobs().map(\.runAt).min()
+                out("没有到点的 job" + (next.map { "，下一次排在 \(iso($0))" } ?? ""))
+            } else {
+                out(lines.joined(separator: "\n"))
+            }
+            // 通知中心在没有 bundle id 的地方用不了，所以命令行这一侧就是把该发的打出来
+            for n in sink.collected { out("通知「\(n.title)」 \(n.body)") }
+        default:
+            fail("jobs 子命令不认识：\(sub)（ls / run）")
+        }
+
+    case "ui":
+        let sub = args.positional.first ?? "dump"
+        if sub == "run" {
+            // 菜单栏就是 serve 的宿主（§2）：一个进程里既有三条 accept 线程也有 NSStatusItem。
+            guard let rt = startRuntime(portFlag: args.flag("port")) else {
+                fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）。"
+                     + "菜单栏要独占它：先 keyland agent uninstall，或者只跑菜单栏、别再跑 headless serve")
+            }
+            let ttl = Int(args.flag("copy-ttl") ?? "15") ?? -1
+            guard ttl >= 0 else { fail("--copy-ttl 要的是秒数（0 = 不清剪贴板）") }
+            let controller = MenuBarController(vault: rt.vault, keyring: rt.keyring, service: rt.service,
+                                              dataDir: paths.dir, copyTTL: ttl)
+            out("菜单栏起来了：http://127.0.0.1:\(rt.service.boundPort)　UDS \(paths.agentSocketURL.path)")
+            out("图标在屏幕右上角；Ctrl-C 或菜单里「退出」停。SSH_AUTH_SOCK：eval \"$(keyland ssh-sock --print-env)\"")
+            let tick = tickSeconds(args.flag("tick"))
+            try rt.service.onWork { try rt.jobs.prepare() }
+            attachJobTick(rt.jobs, service: rt.service, interval: tick)
+            if !CenterNotifier.available {
+                // §6.2：裸二进制拿不到通知授权。不装死，也不静默 no-op —— 菜单里明写一行
+                controller.notices = ["通知不可用：到期提醒只能打印，真通知要跑打包好的 Keyland.app"]
+            }
+            // Ctrl-C / kill 也要走 stop()，别留下没人听的 socket（和 serve 同一个理由）
+            rt.service.handleSignals()
+            Thread.detachNewThread { rt.service.run(); rt.service.stop() }
+            controller.start()   // 主线程交给 AppKit，一直不返回
+            detachJobTick()
+        } else if sub == "smoke" {
+            // 渲染层的验收口。菜单栏的东西平时只能靠眼睛，而这个进程可能连屏幕录制权限都没有
+            // （CI 里更是没屏幕）：smoke 把同样的动作脚本化 —— 填搜索框、弹菜单、点某一行 ——
+            // 然后把 NSMenu 打成文本、把剪贴板与审计留给外面的命令去查。
+            guard let rt = startRuntime(portFlag: args.flag("port")) else {
+                fail("这个数据目录已经有 agent 在跑了（\(paths.lockURL.path) 被锁着）")
+            }
+            let ttl = Int(args.flag("copy-ttl") ?? "15") ?? -1
+            guard ttl >= 0 else { fail("--copy-ttl 要的是秒数（0 = 不清剪贴板）") }
+            let stay = Int(args.flag("stay") ?? "0") ?? -1
+            guard stay >= 0 else { fail("--stay 要的是秒数（菜单开着等多久再退，给截图用）") }
+            let controller = MenuBarController(vault: rt.vault, keyring: rt.keyring, service: rt.service,
+                                              dataDir: paths.dir, copyTTL: ttl)
+            let q = args.flag("query")
+            let click = args.flag("click")
+            let open = args.bool("open")
+            let printMenu = args.bool("print-menu")
+            controller.start {
+                if let q { controller.setQuery(q) }
+                if printMenu { out("菜单（未弹开）：\n" + controller.menuDump()) }
+                if let click {
+                    out("点 \(click)：" + (controller.clickRow(named: click) ? "已触发" : "菜单里没有这一行"))
+                }
+                if open {
+                    // 菜单一弹开 AppKit 就进模态事件跟踪，`asyncAfter` 不跑，所以后头这几步都
+                    // 得挂 common 模式的 timer；`openMenu()` 自己会卡在模态里，直到那个
+                    // terminate 的 timer 把它收场。hold 的秒数就是留给外面 screencapture 的窗口。
+                    let hold = max(stay, 2)
+                    controller.delay(0.5) { out("搜索框拿到键盘：\(controller.searchIsFocused())") }
+                    controller.delay(Double(hold)) { controller.terminate() }
+                    controller.openMenu()
+                } else if ttl > 0 {
+                    // 进程点完就退的话，剪贴板那个定时清理根本没机会跑 —— 活着等它落刀
+                    controller.delay(Double(ttl) + 1) { controller.terminate() }
+                } else {
+                    controller.terminate()
+                }
+            }
+            out("smoke 停了")
+        } else if sub == "dump" || args.positional.isEmpty {
+            // 菜单栏的 view-model。GUI 没起来时也能看：这就是「列表 / 搜索 / 到期」三件事的
+            // 无头验收口（§6.2）—— CI 里没屏幕，靠它判 UI 逻辑对不对。
+            let vault = openVault()
+            let now = args.flag("now").flatMap { Int($0) } ?? Util.now()
+            if let raw = args.flag("now"), Int(raw) == nil { fail("--now 要的是 unix 秒：\(raw)") }
+            // --ssh 才问 ssh 状态：SSHKeyring.status() 会顺手把过了 TTL 的 unlock 收掉
+            // （跟 agent 的周期清理是同一个函数），所以不加 flag 就不碰那部分状态。
+            let keyring = args.bool("ssh") ? VaultKeyring(vault: vault) : nil
+            let model = try MenuModel.build(vault: vault, keyring: keyring, now: now,
+                                           query: args.flag("query"))
+            if args.bool("json") {
+                out(String(decoding: model.json.serialized(pretty: true), as: UTF8.self))
+            } else {
+                out(model.text)
+            }
         } else {
-            out(model.text)
+            fail("ui 只认 dump / run / smoke（keyland help）")
         }
 
     default:

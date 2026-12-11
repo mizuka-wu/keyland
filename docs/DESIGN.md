@@ -177,7 +177,7 @@ infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=defa
 - **行内容**：`kind / name / publicHint / environment / 字节数 / 到期状态`。字节数用 `Item.valueByteCount`（密文长度减 16 B tag），**列表全程不解密**。
 - **到期只看 `item.expiresAt`**（unix 秒，NULL = 永不过期）：`expired` < now，`dueSoon` ≤ now + 7 d。判定与格式化只有 `Expiry.state(_:now:)` 一处，UI 和定期 job 共用，别各写一份。`rotation_due_at` 库里恒 NULL（`Vault.addItem` 根本不收这字段，见 `Backup.swift:299`），所以 UI 不显示它 —— 要么补 CLI 开关要么删列，记在 §13。
 - **复制** = `vault.reveal(item:actor:"menu")` ⇒ 进 `audit` 表，actor 新值 `menu`（与 `cli:uidN` / `ssh-agent` / `restore` 并列）。`NSPasteboard` 没有系统级"到点自动清"，所以自己起定时器，`changeCount` 还是我们的时候才 `clearContents()`（否则会把用户后来复制的东西清掉）；同时按社区约定附一条 `org.nspasteboard.ConcealedType`，免得别的剪贴板管理器把密码当普通内容归档。
-- **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权），所以裸二进制里跑 UI 模式直接报错"要通知请跑 Keyland.app"，不做静默 no-op。提醒由 M4 的定期 job 触发（launchd `StartCalendarInterval`，§12），发过没发过记在 `meta` 表里，不刷屏。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
+- **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权），所以裸二进制里这条就是不可用：`ui run` 在菜单里明写一行"通知不可用"，`serve` 与 `keyland jobs run` 把该发的打印出来（launchd 下落在 `agent.log`），不做静默 no-op。提醒由 `Jobs.swift` 的定期 job 触发 —— **没用 launchd `StartCalendarInterval`**（§12 原来的想法）：`serve` / `ui run` 本来就是唯一常驻进程，进程内 30 秒 tick 扫 `job` 表（§2）比多装一个 LaunchAgent 少一处状态，`keyland serve --tick N` 还能把 tick 调短好验收。到期分三档（还剩 7 天 / 还剩 1 天 / 已过期）各提醒一次，发过没发过记在 `meta` 表里，不刷屏；**键里带着 `expires_at`**，所以把到期时间往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
 
 ## 7. 自研 SSH agent（M3，杀手特性）—— 已落地
 
@@ -371,3 +371,15 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 6. `Backup.saltSize` / `keySize` / `headerSize` 提到 `public`——它们是格式的一部分，CLI 在另一个模块，拼错误信息要用。`maxPositional` 给 `backup` 记 0，多余位置参数必须报错而不是被吞。
 
 已知限制（写进 `docs/backup.md`）：`rotation_due_at` 随备份写出但恢复时落不回（`Vault.addItem` 不收这个字段，库里那列一直空着）；备份不含 `audit` 与 `item_history`；不压缩不增量；iCloud 那份是普通拷贝，靠容器里的口令撑强度，读回要先 `startDownloadingUbiquitousItem` 再轮询（macOS 27 上被"优化存储"腾掉的文件是占位，直接解会撞认证失败）。
+
+**M4 收尾（2026-12-12）**：菜单栏 UI（`MenuModel.swift` + `MenuBar.swift` + `ui run|dump|smoke`）与定期 job（`Jobs.swift` + `jobs ls|run` + `serve/ui run` 里的 30 秒 tick）。测试 **142 例全绿**（75.4 s，新增 `MenuModelTests`、`JobsTests` 等）。
+
+实测过的：`ui dump` 的列表/搜索/到期与菜单同源；`ui smoke --open` 里搜索框真拿到键盘焦点、`--query` 过滤后只剩匹配行；点一行 ⇒ `pbpaste` 就是值、`audit` 里 `actor=menu`、`--copy-ttl 2` 到点剪贴板被清而 `--copy-ttl 0` 不清；`jobs run` 打出的排期是 `+6 h` / `+7 d`、同一刻再跑就是"没有到点的 job"；`serve --tick 2` 起 6 秒内两类 job 各跑一次、`kill -TERM` 干净收摊。
+
+踩到的坑（四条都是"看着是 A 其实是 B"）：
+
+1. **菜单弹开之后 GCD 主队列不泵**。`performClick` 进的是 `NSEventTrackingRunLoopMode` 的模态事件跟踪，`DispatchQueue.main.async`/`asyncAfter` 在那段时间里根本不跑：`menuWillOpen` 里靠 async 把焦点给搜索框的那一下从来没生效（`ui smoke` 一开始报的是假的 `false`，因为探针自己也没跑）。凡是"菜单开着时还要做事"都得挂 `RunLoop` 的 `.common` 模式（`MenuBarController.delay(_:body:)`）。
+2. **搜索框拿到焦点时，`window.firstResponder` 是 field editor**（一块 `NSTextView`），不是那个 `NSSearchField`；判焦点要跟 `search.currentEditor()` 比。
+3. **`NSApp.terminate` 对从终端裸起的进程不一定管用**：退出走的是 AppleEvent，没有 bundle / 没在 LaunchServices 注册的进程收不到，于是 `run()` 不返回、进程赖着不走（`NSApp.stop` 也没让它返回）。现在 `terminate()` = `cancelTracking()` + `terminate` + 一个 common 模式 timer 兜底 `exit(0)`，菜单里的「退出」和 `ui smoke` 共用这一条路。
+4. **`screencapture` 在没有"屏幕录制"授权时不报错，只给你一张全黑的图**（同一台机器两次抓图像素级相同 = 画面根本没进去）。所以渲染层的验收不能只靠截图：结构靠 `ui smoke --print-menu` 打文本，行为靠剪贴板与审计，截图只当锦上添花。
+5. 顺手记一条设计回退：`--click` 原来隐含"把菜单弹开"，于是 harness 一点就卡在模态里出不来。现在 `--click` 只触发那一行的动作（不开菜单也能点，`performActionForItem` 不要求可见），弹菜单是 `--open` 的事。

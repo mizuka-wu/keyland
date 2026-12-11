@@ -39,6 +39,15 @@ keyland 防的是**文件外流**:库文件丢了、备份被拷走了、笔记�
 - `keyland export ssh` 落成 `0600` 文件(`O_CREAT|O_EXCL`,已存在就拒绝),写审计;这是**故意留的逃生口**,因为有些工具就是要文件。
 - `unlock` 之后口令派生的签名材料在 agent 内存里,`--ttl` 到期自动收回,`lock` 立刻收回。
 
+## 明文离开进程的两条路
+
+菜单栏把值送出去两次，都超出进程内存的范围：
+
+- **剪贴板**。点一行 = `reveal(actor:"menu")` 之后写 `NSPasteboard`，于是值落到系统里，任何同机进程都能读、任何剪贴板管理器都可能归档。三条缓解：附一条 `org.nspasteboard.ConcealedType`（KeePassXC / 1Password 那套社区约定，说"这是密码，别归档别同步"）、默认 15 秒后清（`--copy-ttl`）、而且**只在 `changeCount` 还是我们的时候清** —— 把用户后来复制的心血清掉比不清更糟。注意"到点清"不是安全保证：那 15 秒里值就是公开的，和 `keyland get` 进管道没本质区别。
+- **通知**。到期提醒的正文只有名字、项目/环境与相对时间（`MEET_JWT 一周内要到期 · work/dev · 还剩 1 天`），**永远没有值** —— 通知中心是别的 app 也看得见、还会同步到配对设备的地方。发通知这件事本身要求 bundle identifier，所以裸二进制里这条不通：`ui run` 在菜单里明写不可用，`serve` 与 `jobs run` 退成打印（落在 `agent.log`，那是明文文件，同上一节最后一条）。
+
+审计里看得见是哪一条被复制了（`actor=menu`），看不见复制到了哪儿。
+
 ## 审计能看到什么
 
 `add / update / delete / reveal / export / verify / login / backup / restore / recovery`，ssh agent 那边是 `agent_sign / agent_add / agent_remove / agent_unlock / agent_lock`；`DETAIL` 只允许指纹、字节数、dest、条数、文件名与"口令从哪儿来的"（`key=stored:NAME` / `key=provided` / `key=kek`），**任何情况下审计里都不会出现明文值或口令**（备份那条只有 `2 条 kdf=pbkdf2:600000 file=keyland-…klb`）。`recovery` 只在读/删本机托管的恢复口令时写（`show NAME` / `rm NAME`），名字算线索、口令值不进。

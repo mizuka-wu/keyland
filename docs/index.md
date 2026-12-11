@@ -70,6 +70,8 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令
 | 当 OpenSSH agent 用 | `ssh.sock` 上说 agent 协议，`ssh` / `git` / IDE 直接连；带口令的私钥要先 `keyland unlock` |
 | 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值 |
 | 整库备份 | `keyland backup` 出 `.klb`（PBKDF2-HMAC-SHA512 60 万轮或本机 KEK）；换机器 `restore` 先逐条校验再写库，动手前自动留一份 pre-restore。口令可顺手托管进钥匙串，同机恢复不再问（`--no-keychain` 关掉） |
+| 菜单栏 | `keyland ui run`：列表 / 打字搜索 / 点一行复制（默认 15 秒后清剪贴板，且只在内容仍是自己时清），到期条目单列一组标"还剩 3 天 / 已过期 2 天"；`ui dump` 是没 GUI 时看的同一份数据 |
+| 到期提醒与定期清理 | 常驻进程里 30 秒 tick 扫 `job` 表：还剩 7 天 / 1 天 / 已过期 各提醒一次（不刷屏，续期后重新提醒），备份按保留数剪（本地 14、云端 7）；`keyland jobs ls \| run` 手跑 |
 | 审计 | 每次 `reveal / export / verify / 签名 / 备份 / 恢复 / 读托管口令` 落一行，只记指纹、字节数、文件名、口令来源，不记明文也不记口令 |
 | 导出 | `keyland export ssh` 落成 `0600` 文件（已存在就拒绝），可选顺手 `ssh-add --apple-use-keychain` |
 
@@ -77,9 +79,9 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令
 
 ::: warning 现在还不干什么（别踩）
 - **备份文件的安全边界就是你那条口令**。`.klb` 里没有能绕过口令的通路，少于 20 字符的口令直接拒。唯一的例外是你自己让 keyland 托管过口令：那份只在本机钥匙串里，`keyland recovery` 能看能删，不想留就 `--no-keychain`（[备份与恢复](./backup.md)）。
-- **没有图形界面**。菜单栏 UI 在 M4。
+- **到期提醒在裸二进制里只能打印**。`UNUserNotificationCenter` 硬要 bundle identifier，所以真通知要跑打包好的 `Keyland.app`（还没打包）。没打包时 `ui run` 在菜单里明写"通知不可用"，`serve` 与 `keyland jobs run` 把该发的打印出来 —— 不静默丢掉（[命令](./cli.md)）。
 - **ssh agent 只签 ed25519**。RSA / ECDSA 存得进、导得出，但 agent 不把它们列给 `ssh`（不列就不会被挑中），避免出现"看着能用、真用时报错"。
-- 没有 `keyland run`（env 注入）、没有 `import`、没有剪贴板复制 —— 都还没写。
+- 没有 `keyland run`（env 注入）、没有 `import`、没有 token 生成器 —— 都还没写。
 - 只有 macOS 14+。没有 Linux/Windows，没有 iOS。
 - 没做 Developer ID 签名与公证。从源码自己编的人请看 [安全模型](./security-model.md) 末尾：换构建会导致钥匙串重新弹窗。
 :::

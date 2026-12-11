@@ -42,7 +42,7 @@ keyland add NAME (--stdin | --value-from-file PATH | --value-from-env VAR)
   私钥：ssh-ed25519 openssh SHA256:lYQy…
   已存 work/dev/ssh_key/id_work v1（399 B）
   ```
-- `--expires` 按本机时区零点计,`ls` 里显示成 `exp 2027-03-01 00:00:00`;过期条目 `ls` 标 `EXPIRED`。**到期动作(提醒/自动禁用)还没做**,现在只是个字段。
+- `--expires` 按本机时区零点计,`ls` 里显示成 `exp 2027-03-01 00:00:00`;过期条目 `ls` 标 `EXPIRED`。到期会提醒(见下面[定期 job](#定期-job)),但**不会自动禁用或删条目** —— 那件事没做,提醒只是通知。
 - `--strip-trailing-newline`:去掉值结尾的换行(从文件读来的 token 常带)。
 
 ## 看与取
@@ -70,7 +70,7 @@ keyland verify ssh --name NAME --pub PATH
 ## 常驻 agent
 
 ```
-keyland serve [--port N]        # 前台;Ctrl-C 停
+keyland serve [--port N] [--tick 30]  # 前台;Ctrl-C 停。--tick 是定期 job 扫表的秒数
 keyland agent install | uninstall | status
 keyland url [--print-env]
 keyland ssh-sock [--print-env]
@@ -147,8 +147,84 @@ WHEN                 ACTOR       ACTION  PROJECT  ITEM     KIND     OK  DETAIL
 2026-12-10 09:28:30  cli:uid501  verify  work     id_work  ssh_key  y   指纹一致 SHA256:lYQy…
 ```
 
-`actor` 的取值:`cli:uid<N>`(短命令)、`http:uds` / `http:tcp`(agent 两条面)、`ssh-agent`(签名请求)。`DETAIL` 里只允许指纹、长度、dest,永远不写明文值。签名行(`agent_sign`)只有 `ssh` 真的请求签名时才出现,`ssh-add -l` 只列身份不签名。
+`actor` 的取值:`cli:uid<N>`(短命令)、`http:uds` / `http:tcp`(agent 两条面)、`ssh-agent`(签名请求)、`menu`(菜单栏点的一行)。`DETAIL` 里只允许指纹、长度、dest,永远不写明文值。签名行(`agent_sign`)只有 `ssh` 真的请求签名时才出现,`ssh-add -l` 只列身份不签名。
+
+## 菜单栏
+
+```
+keyland ui run [--copy-ttl 15] [--port N] [--tick 30]   # 菜单栏 + 就地起 agent（它就是 serve 的宿主）
+keyland ui dump [--json] [--query Q] [--now TS] [--ssh] # 菜单里那份数据，不弹 GUI 也能看
+keyland ui smoke [--open] [--query Q] [--click NAME] [--print-menu] [--stay N] [--copy-ttl S]
+```
+
+`ui run` 是 serve 的图形宿主：一个进程里既有那三条监听（TCP / `agent.sock` / `ssh.sock`）也有 `NSStatusItem`。别指望"菜单栏连另一个 serve"——同一数据目录只有一个 agent（`flock` 在那儿等着）。图标没有 Dock 位、不进 ⌘Tab；点开是一个搜索框加按项目分组的列表，打字即过滤。
+
+`ui dump` 打的就是菜单那份 view-model（全程不解密，只有字节数与指纹/前缀），所以列表、搜索、到期这三件事在没有屏幕的机器上也能验收：
+
+```
+$ keyland ui dump
+条目 5/5　ssh 身份 0（不能签 0）　查询：无
+将到期 / 已过期
+  token OLD_API_KEY [dev] 1B · 已过期 559 天
+  token MEET_JWT [dev] 1B · 还剩 1 天
+default（default）· 3 条
+  ssh_key GH_SSH [dev] 444B · SHA256:Tbacc/PuhD3ZSzJAKzicTyRjqyghzv9HP8uJo75isw4
+  token GITHUB_TOKEN [dev] 15B · ghp_live…c123
+  token OLD_API_KEY [dev] 1B · 已过期 559 天
+工作（work）· 2 条
+  token MEET_JWT [dev] 1B · 还剩 1 天
+  token STAGING_DB_URL [staging] 1B · postgres://…:5432
+
+$ keyland ui dump --query GH
+条目 2/5　ssh 身份 0（不能签 0）　查询：GH
+default（default）· 2 条
+  ssh_key GH_SSH [dev] 444B · SHA256:Tbacc/PuhD3ZSzJAKzicTyRjqyghzv9HP8uJo75isw4
+  token GITHUB_TOKEN [dev] 15B · ghp_live…c123
+```
+
+点一行 = `vault.reveal(actor:"menu")`，所以 `keyland audit` 里看得出这一条是菜单栏点的。值进剪贴板时带一条 `org.nspasteboard.ConcealedType`（剪贴板管理器的通用约定：这是密码，别归档、别同步），并且默认 15 秒后清掉 —— **只在剪贴板内容还是我们的时候清**（判 `changeCount`），你后来复制的东西不会被抹掉；`--copy-ttl 0` 就是不清。
+
+`ui smoke` 是给渲染层验收用的，不是隐藏开关（`--help` 里就写着）：填搜索框、弹菜单、点一行都能脚本化。为什么要它：截图这条路不可靠 —— 没有"屏幕录制"授权的进程调 `screencapture` 不报错，只给你一张全黑的图，于是结构靠 `--print-menu` 打文本、行为靠剪贴板与审计去查。
+
+## 定期 job
+
+没有队列，就一张 `job` 表。`serve` 与 `keyland ui run` 每 30 秒扫一遍 `run_at <= now`（`--tick` 可调），谁把那一行从 `pending` 改成 `running` 谁跑 —— 受影响行数就是锁，所以常驻的 agent 和你手跑的 `keyland jobs run` 同时醒着也不会跑两遍。
+
+```
+keyland jobs ls [--now TS]    # 排期、试了几次、上次失败的原因
+keyland jobs run [--now TS]   # 把到点的 job 立刻跑一遍
+```
+
+两类：
+
+- **`expiry-scan`（6 小时一轮）**：按 `expires_at` 在 **还剩 7 天 / 还剩 1 天 / 已经过期** 三档上各提醒一次。发过没发过记在库的 `meta` 表里，所以不刷屏；**去重的键里带着到期时间**，把 `--expires` 往后改（续期）等于换个键，会重新提醒。提醒的内容只有名字与相对时间，永远没有值 —— 通知会进通知中心，那儿别的 app 也看得见。
+- **`backup-prune`（一周一轮）**：把 `.klb` 按保留数剪掉（本地 14 份、iCloud 7 份，删的都是最旧的）。它只是把 `keyland backup` 已经在做的清理按时跑一遍，**不会自己发起备份** —— 备份要口令，把口令存在机器上等着自动备份等于把备份的边界拆掉。
+
+实跑（一个 5 条条目、其中 2 条到期要留意的库）：
+
+```
+$ keyland jobs ls
+KIND          STATUS   RUN AT               ATTEMPTS  LAST ERROR
+expiry-scan   pending  2026-12-12 04:57:41  0         -
+backup-prune  pending  2026-12-12 04:57:41  0         -
+
+$ keyland jobs run
+到期扫描：2 条要留意，这次新提醒 2 条
+备份清理：删掉 0 份最旧的（本地留 14、云端留 7）
+通知「keyland：OLD_API_KEY 已经过期」 default/dev · 已过期 559 天
+通知「keyland：MEET_JWT 一周内要到期」 work/dev · 还剩 1 天
+
+$ keyland jobs ls
+KIND          STATUS   RUN AT               ATTEMPTS  LAST ERROR
+expiry-scan   pending  2026-12-12 10:57:41  1         -
+backup-prune  pending  2026-12-19 04:57:41  1         -
+
+$ keyland jobs run
+没有到点的 job，下一次排在 2026-12-12 10:57:41
+```
+
+**真通知要跑打包好的 `Keyland.app`**：`UNUserNotificationCenter` 硬要 bundle identifier，从终端裸跑的 `ui run` / `serve` 拿不到授权。这不是静默 no-op —— `ui run` 在菜单里明写一行"通知不可用"，`jobs run` 与 launchd 下的 agent 则把该发的打印出来（`keyland agent status` 指的那份 `agent.log` 里能看见）。
 
 ## 还没实现的命令
 
-`keyland run`（往子进程注入 env）、`keyland import …`、菜单栏 UI —— 都不存在，现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。
+`keyland run`（往子进程注入 env）、`keyland import …`、`keyland history`、token 生成器 —— 都不存在，现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。

@@ -112,6 +112,11 @@ public final class AgentService {
         }
     }
 
+    /// 别人（菜单栏）要碰库时走这里。`Vault` 自己不加锁，三条 accept 线程共用来一条串行
+    /// 队列 `work`；再多一个不排队的使用者就是数据竞争（DESIGN §6.2）。
+    /// 别在 `work` 上面调它（自己 sync 自己 = 死锁）。
+    public func onWork<T>(_ body: () throws -> T) rethrows -> T { try work.sync(execute: body) }
+
     /// 前台阻塞，直到 `stop()`。每个监听 fd 一条 accept 线程。
     public func run() {
         let done = DispatchSemaphore(value: 0)

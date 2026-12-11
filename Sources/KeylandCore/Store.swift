@@ -70,7 +70,9 @@ public final class Vault {
     public static let schemaVersion = 1
     public static let defaultRetainedVersions = 8
 
-    private let db: DB
+    /// 不是 `private`：`private` 在 Swift 里只到"同一个文件里的扩展"为止，而 job 表的读写
+    /// 在 `Jobs.swift`（挨着 job 的语义放，比全塞进 Store.swift 好读）。模块内部可见，不对外。
+    let db: DB
     private let keys: any KeyProvider
     private let bearers: any BearerStore
 
