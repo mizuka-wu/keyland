@@ -113,9 +113,9 @@ func readValue(_ p: ParsedArgs) -> Data {
     return data
 }
 
-/// 口令只能从 env / 文件 / stdin / 交互输入进来 —— 故意不提供 `--passphrase`，
-/// 口令进 argv 就等于进 `ps` 和其他人的 /proc。
-func readSecretFromArgs(_ p: ParsedArgs, noun: String) -> String {
+/// 只看调用方**显式**给的口令来源(env / 文件 / stdin),不给就返回 nil —— 不提示、不报错、不读 tty。
+/// `restore` 要靠它决定"用户自己给了口令"还是"该去钥匙串里找托管的那条"。
+func peekSecretFromArgs(_ p: ParsedArgs, noun: String) -> String? {
     if let envName = p.flag("\(noun)-from-env") {
         guard let v = ProcessInfo.processInfo.environment[envName], !v.isEmpty else {
             fail("环境变量 \(envName) 没设或为空")
@@ -126,7 +126,7 @@ func readSecretFromArgs(_ p: ParsedArgs, noun: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         guard let d = FileManager.default.contents(atPath: expanded) else { fail("读不到 \(expanded)") }
         var data = d
-        if data.last == 0x0a { data.removeLast() }   // echo 造的文件都带换行
+        if data.last == 0x0a { data.removeLast() }
         return String(decoding: data, as: UTF8.self)
     }
     if p.bool("stdin") {
@@ -136,8 +136,23 @@ func readSecretFromArgs(_ p: ParsedArgs, noun: String) -> String {
         if data.last == 0x0a { data.removeLast() }
         return String(decoding: data, as: UTF8.self)
     }
+    return nil
+}
+
+/// 口令只能从 env / 文件 / stdin / 交互输入进来 —— 故意不提供 `--passphrase`，
+/// 口令进 argv 就等于进 `ps` 和其他人的 /proc。
+func readSecretFromArgs(_ p: ParsedArgs, noun: String) -> String {
+    if let v = peekSecretFromArgs(p, noun: noun) { return v }
     if let s = Util.readSecret(prompt: "\(noun)（不回显）：") { return s }
     fail("得给口令：--\(noun)-from-env V / --\(noun)-from-file P / --stdin，或者在终端里直接敲（不进 argv）")
+}
+
+/// 恢复口令也是明文出口:库在就记一行审计(库都还没建就没任何东西可记)。
+func recordRecoveryAudit(_ detail: String) {
+    guard paths.isInitialized else { return }
+    guard let v = try? Vault(paths: paths, keys: keyProvider, bearers: bearerProvider) else { return }
+    v.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.recovery, project: nil, item: nil, kind: nil,
+                  ok: true, detail: detail)
 }
 
 /// ssh.sock 的状态只能问正在跑的 agent（内存里 unlock 过什么只有它知道）
@@ -248,11 +263,14 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
                                                  有口令的 ssh key 得先解锁，agent 才会把它列给 ssh
   keyland lock NAME [--project SLUG] [--env ENV]  立刻收回内存里的签名材料
   keyland backup [--out PATH] [--force] [--cloud] [--keep 14] [--cloud-keep 7]
+                    [--recovery NAME] [--no-keychain | --icloud-sync]
                     [--from-kek | --gen-passphrase | --passphrase-from-file P | --stdin]
                                                  整库加密备份成 .klb;口令走 PBKDF2-HMAC-SHA512 60 万轮
   keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
-                    [--passphrase-from-file P | --stdin]
+                    [--recovery NAME]
+                    [--passphrase-from-file P | --passphrase-from-env V | --stdin]
                                                  从 .klb 恢复;先全量校验再写库,动手前自己留一份 pre-restore
+  keyland recovery [ls | show NAME | rm NAME]     本机托管的恢复口令(默认 ls)
 
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
@@ -299,7 +317,7 @@ let projectSlug = args.flag("project") ?? "default"
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0, "recovery": 2][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -731,23 +749,25 @@ func dispatch() throws {
         let salt: Data?
         let rounds: UInt32
         var shown: String? // 只有 --gen-passphrase 才会把口令打出来一次
+        var phrase: String? // 口令派生时留一份,交给钥匙串托管用(不进 argv、不进审计)
         if useKEK {
             key = Backup.deriveKey(kek: try vault.kek())
             salt = nil
             rounds = 0
         } else {
-            let phrase: String
+            let p: String
             if args.bool("gen-passphrase") {
-                phrase = Backup.generatePassphrase()
-                shown = phrase
+                p = Backup.generatePassphrase()
+                shown = p
             } else {
-                phrase = readSecretFromArgs(args, noun: "passphrase")
-                if let why = Backup.passphraseProblem(phrase) { fail(why) }
+                p = readSecretFromArgs(args, noun: "passphrase")
+                if let why = Backup.passphraseProblem(p) { fail(why) }
             }
+            phrase = p
             // 派生用的 salt 必须就是写进头部那一串,所以在这里生成再交给 seal
             let s = Util.randomBytes(Backup.saltSize)
             rounds = Backup.defaultRounds
-            key = Backup.deriveKey(passphrase: phrase, salt: s, rounds: rounds)
+            key = Backup.deriveKey(passphrase: p, salt: s, rounds: rounds)
             salt = s
         }
         let manifest = try Backup.snapshot(of: vault)
@@ -779,6 +799,24 @@ func dispatch() throws {
             : "密钥:口令派生 PBKDF2-HMAC-SHA512,\(rounds) 轮")
         if let p = shown {
             lines.append("口令(只打这一次,抄进密码管理器):\(p)")
+        }
+        // 口令交给系统托管:同机恢复不再问人。--no-keychain 关掉;交给 iCloud 要显式 --icloud-sync。
+        if let p = phrase, !args.bool("no-keychain") {
+            let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
+            if let w = rec.warning { note("警告：\(w)") }
+            let name = args.flag("recovery") ?? Recovery.defaultName(backupFile: written.lastPathComponent)
+            let sync = args.bool("icloud-sync")
+            do {
+                try rec.save(RecoveryEntry(name: name, passphrase: p,
+                                           backupFile: written.lastPathComponent,
+                                           installTag: vault.installId.map { String($0.prefix(8)) },
+                                           synchronizable: sync, savedAt: Util.now()))
+                lines.append(sync
+                    ? "口令也托管了:\(name) → \(rec.description),并交给 iCloud 钥匙串同步(端到端加密,新机器上能不能拿到取决于你的 Apple ID)"
+                    : "口令也托管了:\(name) → \(rec.description)(不进 iCloud ⇒ 换机器还是得靠口令本身)")
+            } catch let e as KeylandError {
+                note("口令没能托管:\(e.message)\n  备份文件本身没问题;自己把口令抄到安全的地方,否则这份备份只有握着口令的人才解得开")
+            }
         } else if !useKEK {
             lines.append("口令没记在 keyland 里。忘了就谁也解不开这份备份,包括 keyland 自己。")
         }
@@ -811,10 +849,31 @@ func dispatch() throws {
         let params: (kdf: BackupKDF, rounds: UInt32, salt: Data)
         do { params = try Backup.parameters(of: bytes) } catch let e as KeylandError { fail(e.message) }
         let key: Data
+        var keySource = "kek"
         if params.kdf == .kekHKDF {
             key = Backup.deriveKey(kek: try vault.kek())
         } else {
-            let phrase = readSecretFromArgs(args, noun: "passphrase")
+            // 口令来源:显式给的 > 本机托管的 > 问用户。用了托管的要说出来,不能悄悄用。
+            let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
+            let stem = URL(fileURLWithPath: src).lastPathComponent
+            let picked: (value: String, source: Recovery.Source)?
+            do {
+                picked = try Recovery.passphrase(explicit: peekSecretFromArgs(args, noun: "passphrase"),
+                                                 from: rec, backupFile: stem, name: args.flag("recovery"))
+            } catch let e as KeylandError { fail(e.message) }
+            let phrase: String
+            if let p = picked {
+                phrase = p.value
+                switch p.source {
+                case .provided: keySource = "provided"
+                case .stored(let name):
+                    keySource = "stored:\(name)"
+                    note("用了本机托管的口令:\(name)(\(rec.description))。要改用手里的口令:--stdin / --passphrase-from-file P")
+                }
+            } else {
+                phrase = readSecretFromArgs(args, noun: "passphrase")
+                keySource = "provided"
+            }
             key = Backup.deriveKey(passphrase: phrase, salt: params.salt, rounds: params.rounds)
         }
         let manifest: BackupManifest
@@ -839,7 +898,50 @@ func dispatch() throws {
         if !report.dryRun {
             lines.append("动手前给库留了一份:在 \(paths.backupsDir.path) 里找 pre-restore-*.klb")
         }
+        vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.restore, project: nil, item: nil, kind: nil,
+                          ok: true,
+                          detail: "\(report.dryRun ? "dry-run " : "")\(manifest.items.count) 条"
+                              + " mode=\(mode == .replace ? "replace" : "merge")"
+                              + " kdf=\(params.kdf == .kekHKDF ? "kek" : "pbkdf2") key=\(keySource)"
+                              + " 写入\(report.written) 跳过\(report.skipped) 冲突\(report.conflicts.count)"
+                              + " file=\(URL(fileURLWithPath: src).lastPathComponent)")
         out(lines.joined(separator: "\n"))
+
+    case "recovery":
+        let rec = Recoveries.fromEnvironment(dataDir: paths.dir)
+        if let w = rec.warning { note("警告：\(w)") }
+        let sub = args.positional.isEmpty ? "ls" : args.positional[0]
+        guard ["ls", "show", "rm"].contains(sub) else {
+            fail("recovery 不认识子命令「\(sub)」:ls(列表)/ show NAME(打印口令)/ rm NAME(删掉)")
+        }
+        if sub == "rm" {
+            let name = args.need(1, "要删掉的条目名(keyland recovery 先看列表)")
+            let gone = ((try? rec.delete(name: name)) ?? false)
+            guard gone else { fail("\(rec.description) 里没有名叫「\(name)」的条目") }
+            recordRecoveryAudit("rm \(name)")
+            out("删了 \(rec.description) 里的 \(name)。备份文件还在你手里,口令删掉不影响它 —— 只是以后得你自己报口令了")
+        } else if sub == "show" {
+            let name = args.need(1, "条目名")
+            let found = (try? rec.read(name: name)) ?? nil
+            guard let entry = found else { fail("\(rec.description) 里没有名叫「\(name)」的条目") }
+            recordRecoveryAudit("show \(name) file=\(entry.backupFile ?? "-")")
+            out(entry.passphrase)
+        } else {
+            let all = (try? rec.list()) ?? []
+            if all.isEmpty {
+                out("本机没托管任何恢复口令(\(rec.description))。keyland backup 之后自动进来;--no-keychain 会跳过这一步。")
+            } else {
+                let f = DateFormatter()
+                f.dateFormat = "yyyy-MM-dd HH:mm"
+                var rows = [["NAME", "BACKUP FILE", "INSTALL", "SAVED", "SYNC"]]
+                for e in all {
+                    rows.append([e.name, e.backupFile ?? "-", e.installTag ?? "-",
+                                 f.string(from: Date(timeIntervalSince1970: TimeInterval(e.savedAt))),
+                                 e.synchronizable ? "iCloud" : "本机"])
+                }
+                out(columnar(rows))
+            }
+        }
 
     default:
         fail("命令不认识：\(command)（keyland help）")

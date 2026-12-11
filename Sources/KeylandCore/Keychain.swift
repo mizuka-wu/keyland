@@ -10,6 +10,9 @@ import Security
 ///   所以本项目写的是普通钥匙串，`accessible` 只是给将来迁移留的字段。
 /// - 未签名二进制**重新编译后**读自己创建的条目会弹 SecurityAgent 并阻塞；同一构建内静默。
 ///   ⇒ 开发期要么固定一个构建产物，要么用 `KEYLAND_INSECURE_KEK_FILE`（见 `KeyProvider`）。
+/// - `kSecAttrSynchronizable`：带上它条目才交给 iCloud 钥匙串。同步条目与普通条目在查询上是
+///   两拨 —— 查询里不给这个属性就只看得到本机条目，反过来也一样。所以每个方法都要把这个开关
+///   一路传到底（`Recovery` 靠它在 `--icloud-sync` 之后还找得回口令）。
 public struct KeychainStore {
     public static let maxItemBytes = 900 * 1024
 
@@ -19,16 +22,18 @@ public struct KeychainStore {
         self.service = service
     }
 
-    private func baseQuery(_ account: String) -> [String: Any] {
-        [
+    private func baseQuery(_ account: String, synchronizable: Bool = false) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        if synchronizable { q[kSecAttrSynchronizable as String] = kCFBooleanTrue }
+        return q
     }
 
     @discardableResult
-    public func set(_ account: String, data: Data, label: String? = nil) throws -> Bool {
+    public func set(_ account: String, data: Data, label: String? = nil, synchronizable: Bool = false) throws -> Bool {
         guard data.count <= Self.maxItemBytes else {
             throw KeylandError(
                 "值太大（\(data.count) B），Keychain 单项上限约 1 MiB，keyland 限制 \(Self.maxItemBytes) B；大的密钥/文件请存 vault 而不是 Keychain")
@@ -37,14 +42,15 @@ public struct KeychainStore {
         attributes[kSecValueData as String] = data
         if let label { attributes[kSecAttrLabel as String] = label }
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        if synchronizable { attributes[kSecAttrSynchronizable as String] = kCFBooleanTrue }
 
-        let updated = SecItemUpdate(baseQuery(account) as CFDictionary, attributes as CFDictionary)
+        let updated = SecItemUpdate(baseQuery(account, synchronizable: synchronizable) as CFDictionary, attributes as CFDictionary)
         switch updated {
         case errSecSuccess:
             return false
         case errSecItemNotFound:
             var attrs = attributes
-            for (k, v) in baseQuery(account) { attrs[k] = v }
+            for (k, v) in baseQuery(account, synchronizable: synchronizable) { attrs[k] = v }
             let added = SecItemAdd(attrs as CFDictionary, nil)
             guard added == errSecSuccess else { throw Self.fail(added, "写入 \(service)/\(account)") }
             return true
@@ -53,8 +59,8 @@ public struct KeychainStore {
         }
     }
 
-    public func get(_ account: String) throws -> Data {
-        var query = baseQuery(account)
+    public func get(_ account: String, synchronizable: Bool = false) throws -> Data {
+        var query = baseQuery(account, synchronizable: synchronizable)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -68,8 +74,44 @@ public struct KeychainStore {
         return data
     }
 
-    public func contains(_ account: String) -> Bool {
-        var query = baseQuery(account)
+    /// 不存在返回 nil（`get` 的抛错版本用在"必须有"的场合；恢复口令这类"有就用、没有就问人"的用它）。
+    public func dataIfPresent(_ account: String, synchronizable: Bool = false) throws -> Data? {
+        var query = baseQuery(account, synchronizable: synchronizable)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let st = SecItemCopyMatching(query as CFDictionary, &out)
+        if st == errSecItemNotFound { return nil }
+        guard st == errSecSuccess, let data = out as? Data else { throw Self.fail(st, "读取 \(service)/\(account)") }
+        return data
+    }
+
+    /// 本 service 下的全部条目（按账号返回）。iCloud 同步的要单独问，理由见类型注释。
+    public func all(synchronizable: Bool = false) throws -> [(account: String, data: Data)] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        if synchronizable { query[kSecAttrSynchronizable as String] = kCFBooleanTrue }
+        var out: CFTypeRef?
+        let st = SecItemCopyMatching(query as CFDictionary, &out)
+        if st == errSecItemNotFound { return [] }
+        guard st == errSecSuccess else { throw Self.fail(st, "列举 \(service)") }
+        guard let items = out as? [[String: Any]] else { return [] }
+        var result: [(String, Data)] = []
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  let data = item[kSecValueData as String] as? Data else { continue }
+            result.append((account, data))
+        }
+        return result
+    }
+
+    public func contains(_ account: String, synchronizable: Bool = false) -> Bool {
+        var query = baseQuery(account, synchronizable: synchronizable)
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -77,8 +119,8 @@ public struct KeychainStore {
     }
 
     @discardableResult
-    public func delete(_ account: String) -> Bool {
-        SecItemDelete(baseQuery(account) as CFDictionary) == errSecSuccess
+    public func delete(_ account: String, synchronizable: Bool = false) -> Bool {
+        SecItemDelete(baseQuery(account, synchronizable: synchronizable) as CFDictionary) == errSecSuccess
     }
 
     private static func fail(_ status: OSStatus, _ what: String) -> KeylandError {

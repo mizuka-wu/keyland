@@ -12,6 +12,7 @@
 | M3 | 自研 OpenSSH agent(`ssh.sock`,ed25519) | 容器里真 sshd(`PasswordAuthentication no`)认证成功;`~/.ssh` 无私钥落盘;每次签名一行审计;带口令的 key 锁/解锁行为正确 |
 | | 发布前修的 CLI 毛病 | `status` 不再顺手建库；`url --print-env` 真的能被 `eval`；`--expires` 按本机时区算；兼容层认 `slug/<slug>` 寻址 |
 | M4-1 | `.klb` 备份容器 + `keyland backup` / `restore`（口令 PBKDF2-HMAC-SHA512 60 万轮或本机 KEK） | 23 例单测：AAD 整块绑住 `kdf`/`rounds`/`salt`（改一个 bit 就解不开，不会静默降级）、错口令与格式坏是两句不同的话、1 MiB 的值往返、prune 只删最旧的且不动别的文件；端到端真跑：口令备份 → 空库恢复后值一致（含私钥字节全等）、冲突不覆盖本地值、`--replace` 没 `--yes` 就退出码 2、pre-restore 真解得开、`--from-kek` 换目录解不开、`.klb` 与 `vault.db` 里搜不到明文与口令 |
+| M4-2 | 恢复口令托管：备份口令进钥匙串 `com.keyland.recovery`（按数据目录分区），`restore` 取值顺序=显式输入 > 托管条目 > 交互问，用了托管的会打印一句；`keyland recovery [ls|show NAME|rm NAME]` 查看与删除；`--no-keychain` 不托管、`--icloud-sync` 交给 iCloud 钥匙串同步 | 7 例单测（同名条目覆盖不攒账、装机 tag 只认 8 位十六进制、文件 0600、显式口令不被托管条目抢走、托管回来的口令真能解开当时那份容器）；端到端真跑：托管后 `restore --dry-run` 不再问口令、错口令优先用调用方给的、`--no-keychain` 明说没记、`rm` 之后回落到交互问 |
 
 ## 在做：M4 —— 菜单栏 UI、定期 job
 

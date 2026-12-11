@@ -60,6 +60,8 @@ public enum AuditAction {
     public static let agentLock = "agent_lock"
     public static let backup = "backup"
     public static let restore = "restore"
+    /// 读/删本机托管的恢复口令(明文出口,和 reveal 同等对待)
+    public static let recovery = "recovery"
 }
 
 /// 库。单进程串行使用（CLI 短命令 / agent 常驻），不加自己的锁。

@@ -160,14 +160,16 @@ security delete-generic-password -s com.keyland.api -a "bearer@$HOME/Library/App
 ## 备份与换机器
 
 ```console
-$ printf '一条至少二十个字符的口令' | keyland backup --stdin
-备份 2 条 → /Users/wuyiwei/Library/Application Support/keyland/backups/keyland-20261211T100155Z-9d65543b.klb(959 B,0600)
+$ printf 'correct-horse-battery-staple-9K' | keyland backup --stdin
+备份 2 条 → /Users/wuyiwei/Library/Application Support/keyland/backups/keyland-20261211T082853Z-255f5ca8.klb(353 B,0600)
 密钥:口令派生 PBKDF2-HMAC-SHA512,600000 轮
-口令没记在 keyland 里。忘了就谁也解不开这份备份,包括 keyland 自己。
+口令也托管了:keyland-20261211T082853Z-255f5ca8 → Keychain com.keyland.recovery/keyland-20261211T082853Z-255f5ca8@/Users/wuyiwei/Library/Application Support/keyland(不进 iCloud ⇒ 换机器还是得靠口令本身)
 本地留 14 份,这次清掉 0 份最旧的
 ```
 
 口令少于 20 个字符会被直接拒掉（备份文件是能被拷走慢慢试的东西）。懒得想就 `keyland backup --gen-passphrase`，它生成一条并只打印一次，抄进密码管理器。
+
+托管那句的意思是：**这条口令在本机钥匙串里留了一份**（`com.keyland.recovery`，按数据目录分区，默认不进 iCloud），所以同一台机器上再 `restore` 不用重新报口令——它会先说一句"用了本机托管的口令：…"。换机器时那份并不在那儿，照旧要你自己输。不想留这份就 `--no-keychain`，想让它跟你换机器就 `--icloud-sync`；看和删是 `keyland recovery` / `keyland recovery rm NAME`（[口令放哪儿](backup.md#口令放哪儿)）。
 
 新机器上先 `keyland init`，然后把 `.klb` 拷过去，**先看 `--dry-run`**：
 
@@ -178,6 +180,6 @@ $ keyland restore keyland-20261211T100155Z-9d65543b.klb --dry-run
 试演(库没动):备份 2 条 → 写入 2,跳过 0,冲突 0
 ```
 
-满意了把 `--dry-run` 去掉再跑一遍。同名条目默认不覆盖（记成冲突，库里原值不动）；`--replace` 会清空重建、必须额外 `--yes`；两种模式动手前都会先给当前库留一份 `pre-restore-*.klb`。容器格式、两种密钥来源的区别、以及"口令忘了没有任何后门"写在 [backup.md](backup.md)。
+满意了把 `--dry-run` 去掉再跑一遍。同名条目默认不覆盖（记成冲突，库里原值不动）；`--replace` 会清空重建、必须额外 `--yes`；两种模式动手前都会先给当前库留一份 `pre-restore-*.klb`。容器格式、两种密钥来源的区别、以及"口令忘了会怎样（含本机托管那份口令的边界）"写在 [backup.md](backup.md)。
 
 顺带一句要紧的：钥匙串被重置（换签名身份、重新编译导致 CDHash 变了）或库文件坏了之后，**口令那份 `.klb` 照样解得开** —— 它不依赖 KEK。这正是备份存在的意义；`--from-kek` 那种反而救不了这个场景。

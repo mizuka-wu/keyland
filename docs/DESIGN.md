@@ -87,6 +87,7 @@ audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, actor TEXT, action TEXT,
 ## 4. 加密设计
 
 - **KEK**：32 B `SecRandomCopyBytes`，存 Keychain generic password（`kSecClassGenericPassword`，service `com.keyland.kek`，account `kek`，`kSecAttrAccessibleAfterFirstUnlock`），永不导出到进程外。
+- **恢复口令托管**（`Sources/KeylandCore/Recovery.swift`）：service `com.keyland.recovery`，account `<条目名>@<数据目录规范路径>`（与 KEK/bearer 同一套分区规矩），值是那条形如 `KhXhT6-23VwUm-cB3Bpa-vsqMLh` 的口令本身——它的作用只是让同机 `restore` 不必再问人，不是第二份加密副本。`--icloud-sync` 靠 `kSecAttrSynchronizable=true`；**同步条目与本机条目在 SecItem 查询里是两拨**（同步条目落在 iCloud keychain 域），所以 list/find/delete 都要按 `[false, true]` 各问一次再合并，只查一遍会把开了同步的口令当成丢了。`KEYLAND_INSECURE_KEK_FILE` 模式下改存 `<数据目录>/recovery.json`（0600），与 KEK 用同一个 dev 开关，好让自动化不碰钥匙串。
 - **per-item DEK**：32 B 随机（`SecRandomCopyBytes`）；`wrapped_dek = AES-GCM(KEK, DEK, aad = "kl-kek-v1|" + item_id)`；`cipher = AES-GCM(DEK, plaintext, aad = "kl-item-v1|" + item_id + "|" + version)`。nonce 由 CryptoKit 生成（12 B），从 `combined` 里取；库里存 `ciphertext||tag` + 独立 nonce 列。
   **AAD 必须同时进 seal 和 open**：第一版漏了 seal 侧的 `authenticating:`，结果所有解密都失败——这类"绑定"只有两边都做才算存在（`EnvelopeTests.testCipherSwapAcrossItemsFails` 带正向对照，防止又变成"因为别的原因失败"）。
   AAD 不绑 `project_slug`：slug 可改，改了会让既有密文解不开。
@@ -156,7 +157,7 @@ Infisical wire 兼容（S10 一手抓包，`spikes/s10/captured/`）：
 - 审计里 `reveal` 的 detail 带 `env=`：同名不同值的情况下只记名字等于没记。
 - socket 用 POSIX 手写（两条 accept 线程 + 串行 work 队列 ⇒ Vault 不并发），不引 Network.framework：只需要 bind/accept/定长体/写回/关闭，且 `Content-Length` 之外不支持 chunked（抓包确认 CLI 用 `Connection: close`）。头超 32 KiB、体超 1 MiB 直接拒。
 
-CLI：`keyland serve [--port N]`、`keyland url [--print-env]`、`keyland ssh-sock [--print-env]`、`keyland token [--rotate]`、`keyland unlock|lock NAME`、`keyland agent install|uninstall|status`。`--print-env` 模式**只打 `export` 行**（多一行裸 URL 就会被 zsh 当命令执行），失败路径一律走 stderr + 退出码 2，否则 `eval "$(...)"` 会被提示语打成语法错误。开机自启是**显式**的 `agent install`（往 `~/Library/LaunchAgents/com.keyland.agent.plist` 写，程序路径写死成 realpath 后的绝对路径，`KEYLAND_HOME` 与 dev KEK 开关原样带进 plist），不在 `init` 里偷偷塞。
+CLI：`keyland serve [--port N]`、`keyland url [--print-env]`、`keyland ssh-sock [--print-env]`、`keyland token [--rotate]`、`keyland unlock|lock NAME`、`keyland recovery [ls|show NAME|rm NAME]`、`keyland agent install|uninstall|status`。`--print-env` 模式**只打 `export` 行**（多一行裸 URL 就会被 zsh 当命令执行），失败路径一律走 stderr + 退出码 2，否则 `eval "$(...)"` 会被提示语打成语法错误。开机自启是**显式**的 `agent install`（往 `~/Library/LaunchAgents/com.keyland.agent.plist` 写，程序路径写死成 realpath 后的绝对路径，`KEYLAND_HOME` 与 dev KEK 开关原样带进 plist），不在 `init` 里偷偷塞。
 
 接官方 CLI 的正确姿势（0.45.19 实测；`-o` 是**输出文件名**不是格式！）：
 

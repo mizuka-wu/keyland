@@ -37,7 +37,7 @@ keyland serve                                    # 常驻 agent(或 keyland agen
 eval "$(keyland ssh-sock --print-env)"           # 把 SSH_AUTH_SOCK 指过来
 ssh-add -l
 ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没有私钥
-keyland backup --gen-passphrase                  # 抄下那条一次性口令;库或钥匙串出事时只有它救得回来
+keyland backup --gen-passphrase                  # 抄下那条一次性口令;库或钥匙串出事时只有它救得回来(默认也会托管进钥匙串,同机恢复不再问)
 ```
 
 完整走法(含 GitHub 侧要做什么、代理怎么绕、卸载要清几处)在 [docs/getting-started.md](docs/getting-started.md)。
@@ -51,8 +51,8 @@ keyland backup --gen-passphrase                  # 抄下那条一次性口令;�
 | 取用 | `keyland get / ls / export`(`export ssh` 落成 `0600` 文件,已存在就拒绝),输出只走 stdout,永不进 `argv` |
 | 当 OpenSSH agent 用 | `~/.ssh` 清空之后 `ssh-add -l` 仍列出身份、`ssh -T` 认证成功;每次签名一行审计 |
 | 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值(json / dotenv / yaml 都对得上官方 Go CLI 的格式) |
-| 整库备份 | `keyland backup` 出 `.klb`(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器逐条校验后写库,动手前自动留一份 pre-restore |
-| 审计 | 每次签名 / 读取 / 备份 / 恢复落一行,只记指纹、字节数、文件名,不记明文也不记口令 |
+| 整库备份 | `keyland backup` 出 `.klb`(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器逐条校验后写库,动手前自动留一份 pre-restore;口令可托管进钥匙串(`--no-keychain` 关掉,`--icloud-sync` 才跟着换机器) |
+| 审计 | 每次签名 / 读取 / 备份 / 恢复 / 读托管口令落一行,只记指纹、字节数、文件名、口令来源,不记明文也不记口令 |
 
 ## 现在还不干什么(别踩)
 

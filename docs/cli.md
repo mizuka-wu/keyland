@@ -108,9 +108,12 @@ export INFISICAL_TOKEN=eyJhbGciOi…
 
 ```
 keyland backup [--out PATH] [--force] [--cloud] [--keep 14] [--cloud-keep 7]
+               [--recovery NAME] [--no-keychain | --icloud-sync]
                [--from-kek | --gen-passphrase | --passphrase-from-file P | --passphrase-from-env V | --stdin]
 keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
+               [--recovery NAME]
                [--passphrase-from-file P | --passphrase-from-env V | --stdin]
+keyland recovery [ls | show NAME | rm NAME]
 ```
 
 | 参数 / 命令 | 行为 |
@@ -121,12 +124,17 @@ keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
 | `--keep 14` / `--cloud-keep 7` | 只清 `.klb`，从最旧的开始删；两个下限都是 1（`0` 会被拒，防止一把清空） |
 | `--from-kek` | 用本机 KEK 派生密钥，不要口令。**换机器或换 `KEYLAND_HOME` 都解不开**，只当同机安全网 |
 | `--gen-passphrase` | 生成一条去易混字符的口令并**只打印一次** |
+| `--recovery NAME` | 托管这条备份的口令时用的条目名，默认取备份文件名（去掉 `.klb`） |
+| `--no-keychain` | 口令**不**托管，本机哪儿都不留；输出会明说"口令没记在 keyland 里" |
+| `--icloud-sync` | 托管的条目交给 iCloud 钥匙串同步（默认只留本机）。开了它换机器才可能自动拿到口令，端到端加密不变 |
 | `keyland restore FILE` | 两遍：先把每条校验一遍（库结构版本、项目/环境名、类型、base64、`ssh_key` 还得能解析且与记录的指纹一致），全对才写库；一条不过就中止，库里一条都不动 |
 | `--dry-run` | 只报数字；库不动，`backups/` 里也不多一份文件 |
 | `--merge`（默认） | 同值记 `跳过`；不同值记进 `冲突` 并**保持库里原值**，绝不覆盖 |
 | `--replace --yes` | 先删光库里所有条目再按备份重建；没有 `--yes` 就直接退出码 2 |
+| 口令从哪儿来 | restore 按 **显式给的输入 > 本机托管的条目 > 交互问** 取。用了托管的那条会先打印一句"用了本机托管的口令：NAME"，不会悄悄用；你显式给了 `--stdin` / `--passphrase-from-*` 就以你给的为准 |
+| `keyland recovery` | 列出本机托管的恢复口令（名字、对应备份文件、装机 tag、时间、`本机`/`iCloud`）；`show NAME` 把口令打到 stdout，`rm NAME` 删掉。列表不含口令 |
 
-口令一律不进命令行参数（`ps` 里躺着的口令等于贴在备份文件旁边）。审计里对应 `backup` / `restore` 两个动作，`DETAIL` 只有条数、密钥来源、文件名。真跑过的完整输出、容器字节布局、什么情况下解不开：[backup.md](backup.md)。
+口令一律不进命令行参数（`ps` 里躺着的口令等于贴在备份文件旁边）。审计里对应 `backup` / `restore` / `recovery` 三个动作，`DETAIL` 只有条数、密钥来源（`key=stored:NAME` 这种）、文件名——**口令本身永不进审计**。托管在哪、能不能关掉、和"忘了口令"的关系：[backup.md](backup.md#口令放哪儿)。真跑过的完整输出、容器字节布局、什么情况下解不开：[backup.md](backup.md)。
 
 ## 审计
 
