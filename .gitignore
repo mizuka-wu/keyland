@@ -6,6 +6,11 @@
 # 打包产物:里面是第三方二进制与 Node_modules,仓库不存实物(§12 的拼装步骤可复现)
 dist/
 
+# 文档站(VitePress 的工程根就是仓库根):依赖与产物都不入库,Pages 在 CI 里现装现编
+node_modules/
+.vitepress/dist/
+.vitepress/cache/
+
 # 备份文件:内容是密文,但仍是密钥材料
 *.klb
 

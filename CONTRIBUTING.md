@@ -4,13 +4,29 @@
 
 ```zsh
 swift build
-swift test        # 约 80 s
+swift test        # 119 例,约 75 s
 swift build -c release
 ```
 
 CI 跑 `swift build` + `swift test`(macOS runner)。改完至少保证这两条绿。
 
-改了 `docs/*.md` 之后跑 `python3 site/build.py`,把生成的 `site/docs/*.html` 一起提交——文档站故意不带构建工具链,Pages 的 workflow 只负责上传 `site/`,所以生成物必须入库,否则线上就是旧的。首页 `site/index.html` 与 `site/404.html` 是手写的,里面的终端输出是从 README 抄的,改 README 时记得同步。
+## 文档站
+
+文档站的源文件就是 `docs/*.md`,不复制第二份;站点工程在 `site/`(VitePress,`srcDir` 指到 `../docs`)。
+
+```zsh
+cd site && npm ci && npm run dev     # 本地看:http://localhost:5173/keyland/
+cd site && npm run build             # 产物在 site/.vitepress/dist —— 不入库
+```
+
+Pages 的 workflow 在 CI 里 `npm ci && npm run build` 再把 `site/.vitepress/dist` 传上去,所以**生成物不入库**,线上永远等于 `docs/*.md` 所在的那个 commit。规矩:
+
+- 新增一页要去 `site/.vitepress/config.mts` 的 `pages` 登记,否则它不进侧栏/导航(而且链到它的地方会被 VitePress 的死链检查判失败 —— `npm run build` 挂了多半就是这个)。
+- `docs/DESIGN.md`、`docs/RESEARCH.md` 故意 `srcExclude` 掉:那是给改代码的人读的,不进文档站。
+- 首页文案在 `docs/index.md`(hero + 特性卡是 frontmatter,其余是正文),里面的终端输出与 README 同源,改 README 时记得同步。
+- 页面里出现的每条命令、每段输出都必须实跑过 —— 这条对站点同样成立。
+- 文档页之间的链接写相对路径(`backup.md`),这样在 GitHub 上读也跳得动;VitePress 会重写成 `/keyland/docs/backup.html`。
+- `docs/index.md` 里那句"不加载任何第三方资源"是硬要求:别往站点里塞 CDN 字体、shields 图片或外部脚本。
 
 ## 硬约定
 

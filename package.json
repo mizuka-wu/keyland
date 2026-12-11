@@ -1,0 +1,14 @@
+{
+  "name": "keyland-docs",
+  "private": true,
+  "type": "module",
+  "description": "keyland 的文档站（VitePress，源文件就是 docs/）",
+  "scripts": {
+    "docs:dev": "vitepress dev",
+    "docs:build": "vitepress build",
+    "docs:preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}

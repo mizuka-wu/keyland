@@ -15,7 +15,7 @@ token    work     dev  GITHUB_TOKEN  -                                          
 [![license: MIT](https://img.shields.io/badge/license-MIT-4b8bbe)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-在线文档站-2f6f4f)](https://mizuka-wu.github.io/keyland/)
 
-文档站:<https://mizuka-wu.github.io/keyland/>(跟仓库同一个 commit,内容由下面的 `docs/*.md` 生成)。
+文档站:<https://mizuka-wu.github.io/keyland/>(VitePress,源文件就是下面的 `docs/*.md`;构建产物不入库,CI 里现编现发,所以线上永远跟某个 commit 一一对应)。
 
 ## 三十秒看懂它
 
@@ -82,7 +82,7 @@ Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/备份/备份保留/Lau
 Sources/CSQLite/        系统 SQLite 的 modulemap(不是第三方代码)
 Tests/KeylandCoreTests/ 119 例
 docs/                   用户文档 + DESIGN(as-built)
-site/                   文档站(由 docs/ 生成,GitHub Pages 部署)
+site/                   文档站(VitePress 工程,源在 docs/;依赖与产物都不入库)
 ```
 
 ## 文档
