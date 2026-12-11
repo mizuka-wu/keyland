@@ -78,11 +78,11 @@ CI 在 macos-14 / macos-15 / macos-26 + Swift 6.2 与 6.3 上跑,并且把**未�
 
 ```
 Sources/keyland/        CLI 入口(单文件分发);菜单栏模式将来落在这
-Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/备份/备份保留/LaunchAgent
+Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/备份/备份保留/恢复口令托管/LaunchAgent
 Sources/CSQLite/        系统 SQLite 的 modulemap(不是第三方代码)
-Tests/KeylandCoreTests/ 119 例
+Tests/KeylandCoreTests/ 126 例
 docs/                   用户文档 + DESIGN(as-built)
-site/                   文档站(VitePress 工程,源在 docs/;依赖与产物都不入库)
+.vitepress/ + package.json  文档站(VitePress,源就是 docs/;依赖与产物都不入库)
 ```
 
 ## 文档
