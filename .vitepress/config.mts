@@ -56,7 +56,47 @@ export default defineConfig({
       group('边界与计划', ['security-model', 'roadmap']),
     ],
     outline: { level: [2, 3], label: '本页' },
-    search: { provider: 'local' },
+    // 界面里默认英文的那几处。键是 themeConfig 上的平铺字段(VPNavScreenAppearance 读
+    // darkModeSwitchLabel,VPSwitchAppearance 读 darkMode/lightModeSwitchTitle);
+    // 写成 `darkMode: {...}` 会被静默忽略 —— 构建不报错,界面上却还是 "Appearance"。
+    skipToContentLabel: '跳到正文',
+    sidebarMenuLabel: '目录',
+    darkModeSwitchLabel: '主题',
+    darkModeSwitchTitle: '切到深色',
+    lightModeSwitchTitle: '切到浅色',
+    returnToTopLabel: '回到页顶',
+    lastUpdatedText: '最后更新',
+    docFooter: { prev: '上一页', next: '下一页' },
+    search: {
+      provider: 'local',
+      options: {
+        translations: {
+          button: { buttonText: '搜索', buttonAriaLabel: '搜索文档' },
+          modal: {
+            displayDetails: '显示所属页面',
+            resetButtonTitle: '清空',
+            backButtonTitle: '返回',
+            noResultsText: '没有匹配的页面',
+            // 页脚那几个键在 LocalSearchTranslations.modal.footer 上;写成 footerTipTitles 会被静默忽略
+            footer: {
+              selectText: '打开',
+              selectKeyAriaLabel: '回车打开',
+              navigateText: '选择',
+              navigateUpKeyAriaLabel: '向上',
+              navigateDownKeyAriaLabel: '向下',
+              closeText: '关闭',
+              closeKeyAriaLabel: 'esc 关闭',
+            },
+          },
+        },
+      },
+    },
+    notFound: {
+      title: '这一页不存在',
+      quote: '可能是页面改过名,也可能是这个版本还没写。从侧栏找,或者回首页。',
+      linkText: '回首页',
+      linkLabel: '回到首页',
+    },
     socialLinks: [{ icon: 'github', link: repo }],
     footer: {
       message: 'MIT 许可。值留在你自己的机器上。',
