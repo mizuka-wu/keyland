@@ -168,6 +168,17 @@ infisical secrets-manager secrets export --domain=$INFISICAL_URL_NO_UPDATE --pro
 infisical secrets-manager run --domain=$INFISICAL_URL_NO_UPDATE --projectId=default --env=dev -- printenv GITHUB_TOKEN
 ```
 
+### 6.2 菜单栏 UI 的读路径与 view-model 契约（M4）
+
+进程形态沿用 §2 那句话：`keyland.app`（`LSUIElement`）**就是** `keyland serve` 的 GUI 宿主 —— 一个进程同时握着监听套接字、`SSHKeyring` 的内存态和 `NSStatusItem`。所以 UI **不绕 UDS 问自己**，直接读同进程的 `Vault` / `SSHKeyring`；CLI 侧照旧走 UDS。理由：agent 才有"内存里解锁了哪些签名材料"，UI 另起进程读库就看不到谁能签、为什么不能签，还得多发一套 bearer。
+
+- **view-model 是纯函数**，不碰 AppKit：`MenuModel.build(vault:keyring:now:query:expiringWithin:)`。`keyland ui dump [--json] [--query Q] [--now TS]` 把它原样打出来 ⇒ 列表 / 搜索 / 到期这三件事在没 GUI 的 CI 里就能验收（§11 M4 的验收项），渲染层只是把这个结构摆成 `NSMenu`。
+- **刷新时机 = 打开菜单那一刻重建**，不轮询、不上 FSEvents。写动作大多来自别的进程（CLI），而用户看到变化的时机就是点开菜单；为这个上 WAL 变更通知 + 去抖不值。
+- **行内容**：`kind / name / publicHint / environment / 字节数 / 到期状态`。字节数用 `Item.valueByteCount`（密文长度减 16 B tag），**列表全程不解密**。
+- **到期只看 `item.expiresAt`**（unix 秒，NULL = 永不过期）：`expired` < now，`dueSoon` ≤ now + 7 d。判定与格式化只有 `Expiry.state(_:now:)` 一处，UI 和定期 job 共用，别各写一份。`rotation_due_at` 库里恒 NULL（`Vault.addItem` 根本不收这字段，见 `Backup.swift:299`），所以 UI 不显示它 —— 要么补 CLI 开关要么删列，记在 §13。
+- **复制** = `vault.reveal(item:actor:"menu")` ⇒ 进 `audit` 表，actor 新值 `menu`（与 `cli:uidN` / `ssh-agent` / `restore` 并列）。`NSPasteboard` 没有系统级"到点自动清"，所以自己起定时器，`changeCount` 还是我们的时候才 `clearContents()`（否则会把用户后来复制的东西清掉）；同时按社区约定附一条 `org.nspasteboard.ConcealedType`，免得别的剪贴板管理器把密码当普通内容归档。
+- **通知**走 `UNUserNotificationCenter`，而它**硬要求 bundle identifier**（非 bundle 进程拿不到授权），所以裸二进制里跑 UI 模式直接报错"要通知请跑 Keyland.app"，不做静默 no-op。提醒由 M4 的定期 job 触发（launchd `StartCalendarInterval`，§12），发过没发过记在 `meta` 表里，不刷屏。插件钩子那套（用户提过的 install/uninstall 与续期 hook）在 M5，这块只把"到期"当一种健康检测喂给它。
+
 ## 7. 自研 SSH agent（M3，杀手特性）—— 已落地
 
 两条 socket 各说各的话：`agent.sock` 说 JSON/HTTP-over-UDS，`ssh.sock` 说 OpenSSH agent 协议。"同一 socket 上按首 4 字节分发"是不可行的 —— agent 的长度字段和 HTTP 方法的首字节会撞，所以物理分开。`SSH_AUTH_SOCK` 用 `eval "$(keyland ssh-sock --print-env)"` 设。
@@ -233,7 +244,7 @@ INFERENCE 工作量：M0–M2 全职 2–3 周；M3 +1–2 周（agent 协议 + 
 零第三方 SwiftPM 依赖（安全工具的供应链考虑）：
 - SQLite：`systemLibrary` target `CSQLite`（`link "sqlite3"`，SDK 自带 `sqlite3.h`），不引 GRDB。
 - HTTP：`Network.framework` `NWListener` + 自己写 HTTP/1.1 解析（我们只收 `Content-Length` 的定长体，不支持 chunked 请求；响应 `Connection: close`，避免 keep-alive 状态机）。
-- 加密：`CryptoKit`（`AES.GCM`、`HKDF`、`Curve25519.Signing`、`P256/P384/P521`、`ChaChaPoly`）。**注意 Apple 的 CryptoKit 没有 PBKDF2/Argon2** ⇒ §8 的口令派生要么走 `CommonCrypto` 的 `CCKeyDerivationPBKDF`（系统库，零依赖，但要一个 C 桥接 target），要么引 `swift-crypto`（多一个依赖）——M4 前定，别默认它存在。
+- 加密：`CryptoKit`（`AES.GCM`、`HKDF`、`Curve25519.Signing`、`P256/P384/P521`、`ChaChaPoly`）。**Apple 的 CryptoKit 没有 PBKDF2/Argon2** ⇒ 备份口令派生走 `CommonCrypto` 的 `CCKeyDerivationPBKDF`（`kCCPBKDF2` + `kCCPRFHmacAlgSHA512`，`Backup.swift:115`），系统库零依赖，`Cipher.swift` 本来就在用它 —— 已定，不引 `swift-crypto`。另一条不相干的：OpenSSH 私钥口令要的是 `bcrypt_pbkdf`（Blowfish 版，CommonCrypto 也没有），自己实现在 `BcryptPBKDF.swift`，P/S 表从 OpenSSH `openbsd-compat/blowfish.c` 机器抽取。
 - 打包：SwiftPM `release` 构建 → 脚本组装 `.app`（`Contents/MacOS/keyland` + `Info.plist`(`LSUIElement`) + `Resources/`）→ `codesign` → `notarytool`。Homebrew cask 后续（本地先 `brew install --HEAD` 不做）。最低系统：macOS 14（`AES.GCM`/`HKDF` 10.15+ 就够，但 NWListener/通知/CI 目标取新）。
 
 ## 13. 风险与未决
@@ -245,6 +256,8 @@ INFERENCE 工作量：M0–M2 全职 2–3 周；M3 +1–2 周（agent 协议 + 
 5. HTTP 端口随机 ⇒ 第三方脚本要拼 URL：CLI 提供 `keyland url` 输出 `http://127.0.0.1:PORT/api`，并在 UI 里常驻可复制。
 6. 不实现 `infisical agent` 兼容（地址硬编码上游，物理上不可能）；用户若依赖官方 agent，迁到我们的 `SSH_AUTH_SOCK`/`keyland run`。
 7. `RESEARCH.md` 是上游调研档案，产品文档只写本文件；两者不要互相抄实现细节。
+8. `rotation_due_at` 是个空列：schema 有、备份带、恢复落不回（`Vault.addItem` 不收这个字段）。M4 二选一 —— 补 CLI `--rotate-in` 并在 UI 里当第二种到期显示，或者干脆删列。UI 现在不显示它，`ui dump` 也不带（省得看着像有）。
+9. `ui dump` 默认**不问** ssh 状态：`SSHKeyring.status()` 会顺手把过了 TTL 的 unlock 收掉（和 agent 的周期清理同一个函数），只读命令不该有这个副作用，所以挂在 `--ssh` 上。真菜单栏（常驻进程里的 `keyring`）没这个问题。
 
 ## 14. 实现进度
 

@@ -272,6 +272,11 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
                                                  从 .klb 恢复;先全量校验再写库,动手前自己留一份 pre-restore
   keyland recovery [ls | show NAME | rm NAME]     本机托管的恢复口令(默认 ls)
 
+菜单与到期：
+  keyland ui dump [--json] [--query Q] [--now TS] [--ssh]
+                                                菜单栏的 view-model：列表/搜索/到期。GUI 没起来也能看，
+                                                CI 就靠它验收；--now 钉时间，--ssh 才问 ssh 身份状态
+
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
   eval "$(keyland ssh-sock --print-env)"          # 设 SSH_AUTH_SOCK
@@ -941,6 +946,26 @@ func dispatch() throws {
                 }
                 out(columnar(rows))
             }
+        }
+
+    case "ui":
+        // 菜单栏的 view-model。GUI 没起来时也能看:这就是「列表 / 搜索 / 到期」三件事的
+        // 无头验收口(DESIGN §6.2)—— CI 里没屏幕,靠它判 UI 逻辑对不对。
+        guard args.positional.isEmpty || args.positional[0] == "dump" else {
+            fail("ui 只认 dump（--json / --query Q / --now TS / --ssh）")
+        }
+        let vault = openVault()
+        let now = args.flag("now").flatMap { Int($0) } ?? Util.now()
+        if let raw = args.flag("now"), Int(raw) == nil { fail("--now 要的是 unix 秒：\(raw)") }
+        // --ssh 才问 ssh 状态:SSHKeyring.status() 会顺手把过了 TTL 的 unlock 收掉
+        // (跟 agent 的周期清理是同一个函数),所以不加 flag 就不碰那部分状态。
+        let keyring = args.bool("ssh") ? VaultKeyring(vault: vault) : nil
+        let model = try MenuModel.build(vault: vault, keyring: keyring, now: now,
+                                       query: args.flag("query"))
+        if args.bool("json") {
+            out(String(decoding: model.json.serialized(pretty: true), as: UTF8.self))
+        } else {
+            out(model.text)
         }
 
     default:
