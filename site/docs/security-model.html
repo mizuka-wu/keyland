@@ -18,14 +18,14 @@
   <path d="M12 13.5v4.3"/>
   <path d="M12 15.6h2.1"/>
 </svg></span>keyland</a>
-  <nav class="nav"><a href="getting-started.html">开始用</a> <a href="cli.html">命令</a> <a href="ssh-agent.html">当 SSH agent 用</a> <a href="infisical-compat.html">兼容 infisical</a> <a href="security-model.html">安全模型</a> <a href="roadmap.html">路线图</a></nav>
+  <nav class="nav"><a href="getting-started.html">开始用</a> <a href="cli.html">命令</a> <a href="backup.html">备份与恢复</a> <a href="ssh-agent.html">当 SSH agent 用</a> <a href="infisical-compat.html">兼容 infisical</a> <a href="security-model.html">安全模型</a> <a href="roadmap.html">路线图</a></nav>
 </header>
 <div class="layout">
   <aside class="side">
     <h2>文档</h2>
-    <ul class="docnav"><li><a href="getting-started.html">开始用</a></li><li><a href="cli.html">命令</a></li><li><a href="ssh-agent.html">当 SSH agent 用</a></li><li><a href="infisical-compat.html">兼容 infisical</a></li><li><a href="security-model.html" aria-current="page">安全模型</a></li><li><a href="roadmap.html">路线图</a></li></ul>
+    <ul class="docnav"><li><a href="getting-started.html">开始用</a></li><li><a href="cli.html">命令</a></li><li><a href="backup.html">备份与恢复</a></li><li><a href="ssh-agent.html">当 SSH agent 用</a></li><li><a href="infisical-compat.html">兼容 infisical</a></li><li><a href="security-model.html" aria-current="page">安全模型</a></li><li><a href="roadmap.html">路线图</a></li></ul>
         <h2>本页</h2>
-    <ul class="toc"><li><a href="#一句话边界">一句话边界</a></li><li><a href="#加密布局">加密布局</a></li><li><a href="#文件与socket">文件与socket</a></li><li><a href="#三条面各自的凭据">三条面各自的凭据</a></li><li><a href="#明文在内存里">明文在内存里</a></li><li><a href="#审计能看到什么">审计能看到什么</a></li><li><a href="#备份-现在还没有">备份(现在还没有)</a></li><li><a href="#编译与签名-从源码构建的人必看">编译与签名(从源码构建的人必看)</a></li><li><a href="#数据在哪-删干净要动几处">数据在哪(删干净要动几处)</a></li></ul>
+    <ul class="toc"><li><a href="#一句话边界">一句话边界</a></li><li><a href="#加密布局">加密布局</a></li><li><a href="#文件与socket">文件与socket</a></li><li><a href="#三条面各自的凭据">三条面各自的凭据</a></li><li><a href="#明文在内存里">明文在内存里</a></li><li><a href="#审计能看到什么">审计能看到什么</a></li><li><a href="#备份-klb">备份（.klb）</a></li><li><a href="#编译与签名-从源码构建的人必看">编译与签名(从源码构建的人必看)</a></li><li><a href="#数据在哪-删干净要动几处">数据在哪(删干净要动几处)</a></li></ul>
   </aside>
   <main>
     <article><h1 id="安全模型">安全模型</h1>
@@ -42,10 +42,12 @@
 <h2 id="明文在内存里">明文在内存里</h2>
 <ul><li>解密只发生在 agent 进程内;用完对 <code>Data</code> 缓冲显式 <code>resetBytes(in:)</code>。<strong>这是尽力而为</strong>:Swift 的 <code>Data</code>/<code>String</code> 会留下不可控的临时拷贝,想做到强保证得全程自定义缓冲区,还没做。</li><li><code>keyland get NAME</code> 把明文写 stdout —— 进了 shell、管道、终端回滚缓冲区、<code>history</code>,那就不是 keyland 能管的范围了。</li><li><code>keyland export ssh</code> 落成 <code>0600</code> 文件(<code>O_CREAT|O_EXCL</code>,已存在就拒绝),写审计;这是<strong>故意留的逃生口</strong>,因为有些工具就是要文件。</li><li><code>unlock</code> 之后口令派生的签名材料在 agent 内存里,<code>--ttl</code> 到期自动收回,<code>lock</code> 立刻收回。</li></ul>
 <h2 id="审计能看到什么">审计能看到什么</h2>
-<p><code>add / update / delete / reveal / export / verify / login</code>,ssh agent 那边是 <code>agent_sign / agent_add / agent_remove / agent_unlock / agent_lock</code>(<code>backup</code> / <code>restore</code> 两个动作名已经预留,但备份功能还没做);<code>DETAIL</code> 只允许指纹、字节数、dest,<strong>任何情况下审计里都不会出现明文值</strong>。</p>
+<p><code>add / update / delete / reveal / export / verify / login / backup / restore</code>，ssh agent 那边是 <code>agent_sign / agent_add / agent_remove / agent_unlock / agent_lock</code>；<code>DETAIL</code> 只允许指纹、字节数、dest、条数与文件名，<strong>任何情况下审计里都不会出现明文值或口令</strong>（备份那条只有 <code>2 条 kdf=pbkdf2:600000 file=keyland-…klb</code>）。</p>
 <p>要诚实说的两点:认证失败的请求(<code>401</code>)不进 <code>audit</code> 表,只在 <code>agent.log</code> 里有一行(列在 roadmap);<code>agent.log</code> 本身是明文,别把它同步到云上。</p>
-<h2 id="备份-现在还没有">备份(现在还没有)</h2>
-<p>M4 之前<strong>没有导出/导入全库的能力</strong>,换机器只能逐个 <code>keyland get</code> 重存。计划里的方案是 <code>.klb</code> 容器:PBKDF2-HMAC-SHA512(600k 轮、随机 salt)从口令派生密钥,KEK 不参与 —— 好处是备份自洽可跨机,代价是<strong>口令强度直接就是安全边界</strong>,口令弱等于备份裸奔。</p>
+<h2 id="备份-klb">备份（<code>.klb</code>）</h2>
+<p><code>keyland backup</code> 把整库加密成一个自洽文件（字节布局与语义见 <a href="backup.html">backup.md</a>）。安全上要知道的四件事：</p>
+<ul><li><strong>口令就是唯一屏障</strong>。<code>kdf=1</code> 的容器与本机 KEK 完全无关：PBKDF2-HMAC-SHA512、60 万轮、随机 16 B salt。60 万轮只把离线爆破抬到"每条口令约 0.25 s 的单机成本"，救不了短口令。所以 CLI <strong>硬</strong>拒绝少于 20 个字符、首尾带空白、中间夹换行的口令，没有绕过开关；口令忘了也<strong>没有任何后门</strong>，keyland 自己解不开。</li><li><strong>明文头 38 字节整块作为 GCM 的 AAD</strong>。<code>kdf</code>、<code>rounds</code>、<code>salt</code>、<code>version</code> 任何一个被改都直接认证失败，不会出现"静默降级到弱派生然后解出垃圾"这种最难查的失败模式。</li><li><strong><code>kdf=2</code>（<code>--from-kek</code>、恢复前的 <code>pre-restore-*.klb</code>）不是备份的替代品</strong>。密钥是 HKDF-SHA256(本机 KEK)，而 KEK 在钥匙串里按数据目录分区，换机器、换 <code>KEYLAND_HOME</code> 都解不开。它的定位是"动手改库之前的同机反悔药"。</li><li><strong><code>.klb</code> 是新的明文等价物</strong>。库里的值不再"永远不落盘"——它会被打包加密写进文件，<code>--cloud</code> 还会送进 iCloud Drive。云端留几份（<code>--cloud-keep</code>）是个安全参数，不是磁盘参数；口令派生那份的强度就等于口令本身。</li></ul>
+<p>另一面也要说清楚：<strong>这正是抗"钥匙串被重置"的机制</strong>。未签名构建的 CDHash 一变、或用户清理了钥匙串，旧库就永远解不开；口令那份 <code>.klb</code> 不依赖 KEK，是唯一能把数据救回来的东西。</p>
 <h2 id="编译与签名-从源码构建的人必看">编译与签名(从源码构建的人必看)</h2>
 <p>这台机器上没配签名身份,所以现在发不出签名版。后果:</p>
 <ul><li>未签名二进制的 Keychain ACL 认的是 CDHash。<strong>重新编译一次,CDHash 就变了</strong>,老条目不再被认 → 访问钥匙串时 SecurityAgent 弹窗<strong>阻塞</strong>。launchd 里的 agent 表现为 <code>state = running</code>、pid 在、但没有 socket、<code>agent.log</code> 一个字不写,<code>pgrep -x SecurityAgent</code> 能看到在等授权。</li><li>处置:<code>security delete-generic-password -s com.keyland.kek -a "kek@&lt;数据目录&gt;"</code>(bearer 同理,service 换成 <code>com.keyland.api</code>)之后重新 <code>keyland init</code>。<strong>代价是旧库再也解不开</strong> —— 所以拿到签名身份之前,别把重要东西存在自己编的二进制里。</li><li>自动化/CI:要么固定一个签名身份,要么显式用 <code>KEYLAND_INSECURE_KEK_FILE=&lt;path&gt;</code>(测试专用,每次调用都会打警告)。</li><li>正式发布要走 Developer ID + notarization,并换掉 <code>com.keyland.*</code> 这个占位 bundle id 前缀。沙盒暂不开(iCloud Drive 与 UDS 在非沙盒下省事),那是之后的安全升级。</li></ul>

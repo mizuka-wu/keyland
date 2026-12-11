@@ -18,6 +18,7 @@
     <a href="index.html" aria-current="page">首页</a>
     <a href="docs/getting-started.html">开始用</a>
     <a href="docs/cli.html">命令</a>
+    <a href="docs/backup.html">备份与恢复</a>
     <a href="docs/ssh-agent.html">当 SSH agent 用</a>
     <a href="docs/infisical-compat.html">兼容 infisical</a>
     <a href="docs/security-model.html">安全模型</a>
@@ -34,7 +35,7 @@
     <p class="lead">macOS 原生的 SSH 私钥 / token 保管器。值加密存在本机 SQLite,主密钥(KEK)进登录钥匙串,并且<strong>直接充当 OpenSSH 的 agent</strong>——<code>SSH_AUTH_SOCK</code> 指过来,签名走 socket,私钥永远不落盘。顺带把 Infisical 的只读 wire 接口实现了,所以官方 <code>infisical</code> CLI 加个 <code>--domain</code> 就能读本机库。</p>
     <div class="badges">
       <a href="https://github.com/mizuka-wu/keyland" rel="noopener">源码 mizuka-wu/keyland</a>
-      <a href="https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml" rel="noopener">CI：96 例</a>
+      <a href="https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml" rel="noopener">CI：119 例</a>
       <a href="docs/getting-started.html">开始用</a>
       <a href="docs/security-model.html">它防什么、不防什么</a>
     </div>
@@ -93,13 +94,14 @@ ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没
       <tr><td>给官方 CLI 读</td><td><code>infisical secrets-manager secrets export / run --domain=http://127.0.0.1:&lt;port&gt;</code> 拿到的是我们库里的值</td></tr>
       <tr><td>审计</td><td>每次 <code>reveal / export / verify / 签名</code> 落一行,只记指纹与长度,不记明文</td></tr>
       <tr><td>导出</td><td><code>keyland export ssh</code> 落成 <code>0600</code> 文件(已存在就拒绝),可选顺手 <code>ssh-add --apple-use-keychain</code></td></tr>
+      <tr><td>整库备份</td><td><code>keyland backup</code> 出 <code>.klb</code>(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器 <code>restore</code> 先逐条校验再写库,动手前自动留一份 pre-restore</td></tr>
     </tbody>
   </table></div>
 
   <div class="callout bad">
     <h3>现在还不干什么(别踩)</h3>
     <ul>
-      <li><strong>没有备份/恢复</strong>。库坏了或换机目前没办法,这条是 M4 的头一项(<a href="docs/roadmap.html">路线图</a>)。在此之前别把 keyland 当成唯一的私钥存放处。</li>
+      <li><strong>备份文件的安全边界就是你那条口令</strong>。<code>.klb</code> 里没有后门,口令忘了谁也解不开;少于 20 字符的口令直接拒(<a href="docs/backup.html">备份与恢复</a>)。</li>
       <li><strong>没有图形界面</strong>。菜单栏 UI 也在 M4。</li>
       <li><strong>ssh agent 只签 ed25519</strong>。RSA / ECDSA 存得进、导得出,但 agent 不把它们列给 <code>ssh</code>(不列就不会被挑中),避免出现"看着能用、真用时报错"。</li>
       <li>没有 <code>keyland run</code>(env 注入)、没有 <code>import</code>、没有剪贴板复制 —— 都还没写。</li>
@@ -114,6 +116,7 @@ ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没
     <tbody>
       <tr><td><a href="docs/getting-started.html">开始用</a></td><td>装、建库、存第一把 key、接 ssh、接 infisical CLI</td></tr>
       <tr><td><a href="docs/cli.html">命令</a></td><td>每个子命令与参数,以及输出长什么样</td></tr>
+      <tr><td><a href="docs/backup.html">备份与恢复</a></td><td><code>.klb</code> 的字节布局、两种密钥来源、什么时候会解不开</td></tr>
       <tr><td><a href="docs/ssh-agent.html">当 SSH agent 用</a></td><td>agent 协议支持到什么程度、带口令的 key 为什么要先 unlock</td></tr>
       <tr><td><a href="docs/infisical-compat.html">兼容 infisical</a></td><td>哪些官方 CLI 命令能用、哪些命令改不动地址所以永远不能用</td></tr>
       <tr><td><a href="docs/security-model.html">安全模型</a></td><td>防什么、不防什么,以及威胁边界的原话</td></tr>
@@ -124,7 +127,7 @@ ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没
 
   <h2 id="build">从源码构建</h2>
   <pre class="term" data-lang="zsh"><code>swift build              # debug
-swift test               # 96 例,全绿约 80 s
+swift test               # 119 例,全绿约 75 s
 swift build -c release   # .build/release/keyland</code></pre>
   <p>零第三方 SwiftPM 依赖:<code>SQLite</code> 走系统库(<code>Sources/CSQLite</code> 的 modulemap),加密走 <code>CryptoKit</code>(AES-GCM / HKDF / Curve25519)+ <code>CommonCrypto</code>(AES-CTR、PBKDF2)。理由是这是管密钥的东西,不想把供应链当信任边界的一部分。</p>
 

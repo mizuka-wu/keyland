@@ -104,6 +104,30 @@ export INFISICAL_TOKEN=eyJhbGciOi…
 
 `unlock` / `lock` 管的是"带口令的私钥的签名材料能不能进内存",细节见 [ssh-agent.md](ssh-agent.md)。
 
+## 备份与恢复
+
+```
+keyland backup [--out PATH] [--force] [--cloud] [--keep 14] [--cloud-keep 7]
+               [--from-kek | --gen-passphrase | --passphrase-from-file P | --passphrase-from-env V | --stdin]
+keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
+               [--passphrase-from-file P | --passphrase-from-env V | --stdin]
+```
+
+| 参数 / 命令 | 行为 |
+|---|---|
+| `keyland backup` | 整库快照 → `.klb`，默认进 `<数据目录>/backups/`（文件 0600、目录 0700）。口令派生用 PBKDF2-HMAC-SHA512 60 万轮；少于 20 字符、首尾带空白、夹换行的口令直接拒，没有绕过开关 |
+| `--out PATH` | 写到你给的路径，不参与 `backups/` 的排序与保留；文件已存在会拒绝（`O_EXCL`），`--force` 才覆盖 |
+| `--cloud` | 把默认目录那份拷进 iCloud Drive 的 `keyland/`；没开 iCloud Drive 只是一句提示，不算失败 |
+| `--keep 14` / `--cloud-keep 7` | 只清 `.klb`，从最旧的开始删；两个下限都是 1（`0` 会被拒，防止一把清空） |
+| `--from-kek` | 用本机 KEK 派生密钥，不要口令。**换机器或换 `KEYLAND_HOME` 都解不开**，只当同机安全网 |
+| `--gen-passphrase` | 生成一条去易混字符的口令并**只打印一次** |
+| `keyland restore FILE` | 两遍：先把每条校验一遍（库结构版本、项目/环境名、类型、base64、`ssh_key` 还得能解析且与记录的指纹一致），全对才写库；一条不过就中止，库里一条都不动 |
+| `--dry-run` | 只报数字；库不动，`backups/` 里也不多一份文件 |
+| `--merge`（默认） | 同值记 `跳过`；不同值记进 `冲突` 并**保持库里原值**，绝不覆盖 |
+| `--replace --yes` | 先删光库里所有条目再按备份重建；没有 `--yes` 就直接退出码 2 |
+
+口令一律不进命令行参数（`ps` 里躺着的口令等于贴在备份文件旁边）。审计里对应 `backup` / `restore` 两个动作，`DETAIL` 只有条数、密钥来源、文件名。真跑过的完整输出、容器字节布局、什么情况下解不开：[backup.md](backup.md)。
+
 ## 审计
 
 ```
@@ -119,4 +143,4 @@ WHEN                 ACTOR       ACTION  PROJECT  ITEM     KIND     OK  DETAIL
 
 ## 还没实现的命令
 
-`keyland run`(往子进程注入 env)、`keyland backup` / `restore`、`keyland import …`、菜单栏 UI —— 都不存在,现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。
+`keyland run`（往子进程注入 env）、`keyland import …`、菜单栏 UI —— 都不存在，现在跑会当成未知子命令报错。计划见 [roadmap.md](roadmap.md)。

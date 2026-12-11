@@ -157,6 +157,27 @@ security delete-generic-password -s com.keyland.api -a "bearer@$HOME/Library/App
 
 注意第二条:删目录容易,**钥匙串里那把 KEK 得单独删**;反过来也一样——库删了 KEK 还在,换新机时那把 KEK 帮不了你(见下)。
 
-## 换机器 / 灾备:现在做不到
+## 备份与换机器
 
-没有备份与导出全库的功能(M4 的头一项)。眼下要迁移,只能把值逐个 `keyland get` 出来重新存;`.klb` 备份容器、口令派生、`keyland restore` 都还没写,详见 [roadmap.md](roadmap.md)。
+```console
+$ printf '一条至少二十个字符的口令' | keyland backup --stdin
+备份 2 条 → /Users/wuyiwei/Library/Application Support/keyland/backups/keyland-20261211T100155Z-9d65543b.klb(959 B,0600)
+密钥:口令派生 PBKDF2-HMAC-SHA512,600000 轮
+口令没记在 keyland 里。忘了就谁也解不开这份备份,包括 keyland 自己。
+本地留 14 份,这次清掉 0 份最旧的
+```
+
+口令少于 20 个字符会被直接拒掉（备份文件是能被拷走慢慢试的东西）。懒得想就 `keyland backup --gen-passphrase`，它生成一条并只打印一次，抄进密码管理器。
+
+新机器上先 `keyland init`，然后把 `.klb` 拷过去，**先看 `--dry-run`**：
+
+```console
+$ keyland restore keyland-20261211T100155Z-9d65543b.klb --dry-run
+口令（不回显）：
+这份备份来自另一次装机(install 9d65543b),恢复就是把那边的条目搬进这个库
+试演(库没动):备份 2 条 → 写入 2,跳过 0,冲突 0
+```
+
+满意了把 `--dry-run` 去掉再跑一遍。同名条目默认不覆盖（记成冲突，库里原值不动）；`--replace` 会清空重建、必须额外 `--yes`；两种模式动手前都会先给当前库留一份 `pre-restore-*.klb`。容器格式、两种密钥来源的区别、以及"口令忘了没有任何后门"写在 [backup.md](backup.md)。
+
+顺带一句要紧的：钥匙串被重置（换签名身份、重新编译导致 CDHash 变了）或库文件坏了之后，**口令那份 `.klb` 照样解得开** —— 它不依赖 KEK。这正是备份存在的意义；`--from-kek` 那种反而救不了这个场景。

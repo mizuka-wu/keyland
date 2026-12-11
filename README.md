@@ -9,9 +9,20 @@ ssh_key  work     dev  id_work       SHA256:lveo0GsbzMAgM2N46TN7P8pMLxDzs08v4xF/
 token    work     dev  GITHUB_TOKEN  -                                                   25 B exp 2027-03-01 00:00:00  2026-12-10 08:55:17
 ```
 
-![CI](https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml/badge.svg)
+[![CI](https://img.shields.io/github/actions/workflow/status/mizuka-wu/keyland/ci.yml?label=tests-119%20%E4%BE%8B)](https://github.com/mizuka-wu/keyland/actions/workflows/ci.yml)
+[![swift](https://img.shields.io/badge/swift-6.2_toolchain-F05138)](https://www.swift.org/download/)
+[![macos](https://img.shields.io/badge/macOS-14+-000000?logo=apple&logoColor=white)](#从源码构建)
+[![license: MIT](https://img.shields.io/badge/license-MIT-4b8bbe)](LICENSE)
+[![docs](https://img.shields.io/badge/docs-在线文档站-2f6f4f)](https://mizuka-wu.github.io/keyland/)
 
-文档站：<https://mizuka-wu.github.io/keyland/>（跟仓库同一个 commit,内容由下面的 `docs/*.md` 生成）。
+文档站:<https://mizuka-wu.github.io/keyland/>(跟仓库同一个 commit,内容由下面的 `docs/*.md` 生成)。
+
+## 三十秒看懂它
+
+1. **它是一个进程,不是一个服务。** `keyland serve` 起一个只监听 `127.0.0.1` 随机端口 + 一个用户专属 Unix socket 的 agent;短命令(`keyland get`)自己开库自己解,不依赖 agent 在跑。
+2. **主密钥不进库。** 每条值一把独立 DEK;DEK 用 KEK 包起来存进库,KEK 在登录钥匙串(`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,不同步、不上云)。库文件被拷走 = 拿到一堆解不开的密文。
+3. **明文只在内存里活一瞬间**,落盘的一律是 AES-256-GCM。唯一的例外是你自己写出去的备份文件:它的强度就等于你那条口令([docs/backup.md](docs/backup.md))。
+4. **`ssh` 真的把它当 agent。** `ssh.sock` 上说 OpenSSH agent 协议,`~/.ssh` 里可以一个私钥都没有。
 
 ## 三百秒上手
 
@@ -21,73 +32,72 @@ alias keyland="$PWD/.build/release/keyland"      # 或者拷到 /opt/homebrew/bi
 
 keyland init                                     # 建库 + KEK 进钥匙串 + default 项目
 printf 'ghp_你的token' | keyland add GITHUB_TOKEN --stdin --project work --expires 2027-03-01
-keyland add id_work --kind ssh_key --value-from-file ~/.ssh/id_ed25519 --project work
-ssh-keygen -y -f ~/.ssh/id_ed25519 > /tmp/id_work.pub
-keyland verify ssh --name id_work --project work --pub /tmp/id_work.pub   # 三方指纹一致才算存对
-# 确认 agent 能签通之后,~/.ssh 里的原文件就可以自己删掉了 —— 这一步 keyland 不代劳
-
-keyland serve &                                  # 常驻 agent（或 keyland agent install 开机自启）
-eval "$(keyland ssh-sock --print-env)"           # 设 SSH_AUTH_SOCK
-ssh-add -l                                       # 256 SHA256:lveo… keyland:work/dev/id_work (ED25519)
+keyland add id_ed25519 --kind ssh_key --value-from-file ~/.ssh/id_ed25519 --project work
+keyland serve                                    # 常驻 agent(或 keyland agent install 开机自启)
+eval "$(keyland ssh-sock --print-env)"           # 把 SSH_AUTH_SOCK 指过来
+ssh-add -l
 ssh -T git@github.com                            # 签名走 agent,~/.ssh 里没有私钥
+keyland backup --gen-passphrase                  # 抄下那条一次性口令;库或钥匙串出事时只有它救得回来
 ```
 
-完整走法在 [docs/getting-started.md](docs/getting-started.md)。
+完整走法(含 GitHub 侧要做什么、代理怎么绕、卸载要清几处)在 [docs/getting-started.md](docs/getting-started.md)。
 
 ## 现在能干什么
 
 | | |
 |---|---|
-| 存什么 | `kind=ssh_key`（OpenSSH / PEM 私钥,解析校验后自动记 SHA256 指纹）、`token`、`secret`;按项目 + 环境分组,支持到期日 |
+| 存什么 | `kind=ssh_key`(OpenSSH / PEM 私钥,解析校验后自动记 SHA256 指纹)、`token`、`secret`;按项目 + 环境分组,带到期日 |
 | 加密 | 每项一把 DEK,两层 AES-256-GCM,`AAD` 绑 `item_id + version`;KEK 只在本机钥匙串,库文件里只有密文 |
-| 当 OpenSSH agent 用 | `ssh.sock` 上说 agent 协议,`ssh` / `git` / IDE 直接连;带口令的私钥要先 `keyland unlock` |
-| 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值 |
-| 审计 | 每次 `reveal / export / verify / 签名` 落一行,只记指纹与长度,不记明文 |
-| 导出 | `keyland export ssh` 落成 `0600` 文件(已存在就拒绝),可选顺手 `ssh-add --apple-use-keychain` |
+| 取用 | `keyland get / ls / export`(`export ssh` 落成 `0600` 文件,已存在就拒绝),输出只走 stdout,永不进 `argv` |
+| 当 OpenSSH agent 用 | `~/.ssh` 清空之后 `ssh-add -l` 仍列出身份、`ssh -T` 认证成功;每次签名一行审计 |
+| 给官方 CLI 读 | `infisical secrets-manager secrets export / run --domain=http://127.0.0.1:<port>` 拿到的是我们库里的值(json / dotenv / yaml 都对得上官方 Go CLI 的格式) |
+| 整库备份 | `keyland backup` 出 `.klb`(PBKDF2-HMAC-SHA512 60 万轮或本机 KEK);换机器逐条校验后写库,动手前自动留一份 pre-restore |
+| 审计 | 每次签名 / 读取 / 备份 / 恢复落一行,只记指纹、字节数、文件名,不记明文也不记口令 |
 
 ## 现在还不干什么(别踩)
 
-- **没有备份/恢复**。库坏了或换机目前没办法,这条是 M4 的头一项(`docs/roadmap.md`)。在此之前别把 keyland 当成唯一的私钥存放处。
-- **没有图形界面**。菜单栏 UI 也在 M4。
+- **没有图形界面**。菜单栏 UI 在 M4,现在只有 CLI。
+- **兼容面只读。** 官方 `infisical` CLI 的写命令(`set / create / update / delete / revoke`)打过来会明确报不支持,不会静默丢弃——`--domain` 的 base URL 会被拼死成 `/api/v1/...`,`--url` 又同时决定身份端点,所以"把写改道到别的 host"这种绕法结构上不成立([docs/infisical-compat.md](docs/infisical-compat.md))。
 - **ssh agent 只签 ed25519**。RSA / ECDSA 存得进、导得出,但 agent 不把它们列给 `ssh`(不列就不会被挑中),避免出现"看着能用、真用时报错"。
 - 没有 `keyland run`(env 注入)、没有 `import`、没有剪贴板复制 —— 都还没写。
-- 只有 macOS 14+。没有 Linux/Windows,没有 iOS。
-- 没做 Developer ID 签名与公证。从源码自己编的人请看 [docs/security-model.md](docs/security-model.md) 末尾:换构建会导致钥匙串重新弹窗。
+- 只有 macOS 14+,且**没做 Developer ID 签名与公证**:未签名二进制的 Keychain ACL 认 CDHash,重新编译一次就会导致钥匙串重新弹窗(处置办法写在 [docs/security-model.md](docs/security-model.md) 末尾)。没有 Linux/Windows,没有 iOS。
+
+## 装与测
+
+```zsh
+git clone https://github.com/mizuka-wu/keyland && cd keyland
+swift build -c release          # .build/release/keyland
+swift test                      # 119 例,全绿约 75 s(含真跑 unix socket 与 OpenSSH agent 协议)
+```
+
+零第三方 SwiftPM 依赖:`SQLite` 走系统库(`Sources/CSQLite` 的 modulemap),加密走 `CryptoKit`(AES-GCM / HKDF / Curve25519)+ `CommonCrypto`(AES-CTR、PBKDF2、openssh bcrypt-PBE)。理由是这是管密钥的东西,不想把供应链当信任边界的一部分。
+
+CI 在 macos-14 / macos-15 / macos-26 + Swift 6.2 与 6.3 上跑,并且把**未签名的 `keyland` 二进制存成 artifact**——因为未签名产物在 CI 里访问钥匙串会被阻塞,测试用 `KEYLAND_INSECURE_KEK_FILE` 走文件 KEK(每次调用都会打警告)。想直接用别人编的那份:Actions → 最新 run → `keyland-<runner>-swift<版本>`,拿下来 chmod +x 即可,但请自己承担未签名产物的风险。
+
+## 仓库结构
+
+```
+Sources/keyland/        CLI 入口(单文件分发);菜单栏模式将来落在这
+Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/备份/备份保留/LaunchAgent
+Sources/CSQLite/        系统 SQLite 的 modulemap(不是第三方代码)
+Tests/KeylandCoreTests/ 119 例
+docs/                   用户文档 + DESIGN(as-built)
+site/                   文档站(由 docs/ 生成,GitHub Pages 部署)
+```
 
 ## 文档
 
-| 文件 | 讲什么 |
+| | |
 |---|---|
-| [docs/getting-started.md](docs/getting-started.md) | 装、建库、存第一把 key、接 ssh、接 infisical CLI |
-| [docs/cli.md](docs/cli.md) | 每个子命令与参数,以及输出长什么样 |
+| [docs/getting-started.md](docs/getting-started.md) | 从编译到 `ssh -T` 成功,再到备份与换机器 |
+| [docs/cli.md](docs/cli.md) | 每个子命令与参数,以及真跑过的输出长什么样 |
+| [docs/backup.md](docs/backup.md) | `.klb` 的字节布局、两种密钥来源、什么时候会解不开 |
 | [docs/ssh-agent.md](docs/ssh-agent.md) | agent 协议支持到什么程度、带口令的 key 为什么要先 unlock |
 | [docs/infisical-compat.md](docs/infisical-compat.md) | 哪些官方 CLI 命令能用、哪些命令改不动地址所以永远不能用 |
 | [docs/security-model.md](docs/security-model.md) | 防什么、不防什么,以及威胁边界的原话 |
 | [docs/roadmap.md](docs/roadmap.md) | 已完成/进行中/没做,和为什么是这个顺序 |
 | [docs/DESIGN.md](docs/DESIGN.md) | as-built 设计文档(含踩过的坑与验收记录) |
-| [docs/RESEARCH.md](docs/RESEARCH.md) | 上游调研档案(Infisical 依赖、macOS 限制、agent 协议实测) |
-
-## 从源码构建
-
-```zsh
-swift build              # debug
-swift test               # 96 例,全绿约 80 s
-swift build -c release   # .build/release/keyland
-```
-
-零第三方 SwiftPM 依赖:`SQLite` 走系统库(`Sources/CSQLite` 的 modulemap),加密走 `CryptoKit`(AES-GCM / HKDF / Curve25519)+ `CommonCrypto`(AES-CTR、PBKDF2)。理由是这是管密钥的东西,不想把供应链当信任边界的一部分。
-
-## 仓库结构
-
-```
-Sources/keyland/        CLI(单文件分发)与菜单栏模式的落点
-Sources/KeylandCore/    库/加密/HTTP/UDS/agent 协议/LaunchAgent
-Sources/CSQLite/        系统 SQLite 的 modulemap
-Tests/KeylandCoreTests/ 96 例
-docs/                   用户文档 + DESIGN + RESEARCH
-spikes/                 探索过程的脚本、抓包与结论(不是产品代码;第三方转载见 spikes/NOTICE-upstream-docs.md)
-```
 
 ## 许可
 
-MIT,见 [LICENSE](LICENSE)。`spikes/r1/envars.md`、`spikes/r1/hard.md` 是 Infisical 官方文档的逐字转载,来源与许可证见 [spikes/NOTICE-upstream-docs.md](spikes/NOTICE-upstream-docs.md)。
+MIT,见 [LICENSE](LICENSE)。

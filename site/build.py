@@ -20,6 +20,7 @@ ASSETS = os.path.join(ROOT, "site", "assets")
 NAV = [
     ("getting-started.md", "开始用"),
     ("cli.md", "命令"),
+    ("backup.md", "备份与恢复"),
     ("ssh-agent.md", "当 SSH agent 用"),
     ("infisical-compat.md", "兼容 infisical"),
     ("security-model.md", "安全模型"),
@@ -32,6 +33,7 @@ GENERATED = {name for name, _ in NAV}
 DOC_DESC = {
     "getting-started.md": "装、初始化、跑通",
     "cli.md": "每条命令与退出码",
+    "backup.md": ".klb 容器与两种密钥来源",
     "ssh-agent.md": "SSH_AUTH_SOCK 行为细节",
     "infisical-compat.md": "只读 API 面与官方 CLI",
     "security-model.md": "威胁模型与已知弱点",

@@ -41,13 +41,20 @@ keyland 防的是**文件外流**:库文件丢了、备份被拷走了、笔记�
 
 ## 审计能看到什么
 
-`add / update / delete / reveal / export / verify / login`,ssh agent 那边是 `agent_sign / agent_add / agent_remove / agent_unlock / agent_lock`(`backup` / `restore` 两个动作名已经预留,但备份功能还没做);`DETAIL` 只允许指纹、字节数、dest,**任何情况下审计里都不会出现明文值**。
+`add / update / delete / reveal / export / verify / login / backup / restore`，ssh agent 那边是 `agent_sign / agent_add / agent_remove / agent_unlock / agent_lock`；`DETAIL` 只允许指纹、字节数、dest、条数与文件名，**任何情况下审计里都不会出现明文值或口令**（备份那条只有 `2 条 kdf=pbkdf2:600000 file=keyland-…klb`）。
 
 要诚实说的两点:认证失败的请求(`401`)不进 `audit` 表,只在 `agent.log` 里有一行(列在 roadmap);`agent.log` 本身是明文,别把它同步到云上。
 
-## 备份(现在还没有)
+## 备份（`.klb`）
 
-M4 之前**没有导出/导入全库的能力**,换机器只能逐个 `keyland get` 重存。计划里的方案是 `.klb` 容器:PBKDF2-HMAC-SHA512(600k 轮、随机 salt)从口令派生密钥,KEK 不参与 —— 好处是备份自洽可跨机,代价是**口令强度直接就是安全边界**,口令弱等于备份裸奔。
+`keyland backup` 把整库加密成一个自洽文件（字节布局与语义见 [backup.md](backup.md)）。安全上要知道的四件事：
+
+- **口令就是唯一屏障**。`kdf=1` 的容器与本机 KEK 完全无关：PBKDF2-HMAC-SHA512、60 万轮、随机 16 B salt。60 万轮只把离线爆破抬到"每条口令约 0.25 s 的单机成本"，救不了短口令。所以 CLI **硬**拒绝少于 20 个字符、首尾带空白、中间夹换行的口令，没有绕过开关；口令忘了也**没有任何后门**，keyland 自己解不开。
+- **明文头 38 字节整块作为 GCM 的 AAD**。`kdf`、`rounds`、`salt`、`version` 任何一个被改都直接认证失败，不会出现"静默降级到弱派生然后解出垃圾"这种最难查的失败模式。
+- **`kdf=2`（`--from-kek`、恢复前的 `pre-restore-*.klb`）不是备份的替代品**。密钥是 HKDF-SHA256(本机 KEK)，而 KEK 在钥匙串里按数据目录分区，换机器、换 `KEYLAND_HOME` 都解不开。它的定位是"动手改库之前的同机反悔药"。
+- **`.klb` 是新的明文等价物**。库里的值不再"永远不落盘"——它会被打包加密写进文件，`--cloud` 还会送进 iCloud Drive。云端留几份（`--cloud-keep`）是个安全参数，不是磁盘参数；口令派生那份的强度就等于口令本身。
+
+另一面也要说清楚：**这正是抗"钥匙串被重置"的机制**。未签名构建的 CDHash 一变、或用户清理了钥匙串，旧库就永远解不开；口令那份 `.klb` 不依赖 KEK，是唯一能把数据救回来的东西。
 
 ## 编译与签名(从源码构建的人必看)
 

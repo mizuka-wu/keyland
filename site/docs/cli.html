@@ -18,14 +18,14 @@
   <path d="M12 13.5v4.3"/>
   <path d="M12 15.6h2.1"/>
 </svg></span>keyland</a>
-  <nav class="nav"><a href="getting-started.html">开始用</a> <a href="cli.html">命令</a> <a href="ssh-agent.html">当 SSH agent 用</a> <a href="infisical-compat.html">兼容 infisical</a> <a href="security-model.html">安全模型</a> <a href="roadmap.html">路线图</a></nav>
+  <nav class="nav"><a href="getting-started.html">开始用</a> <a href="cli.html">命令</a> <a href="backup.html">备份与恢复</a> <a href="ssh-agent.html">当 SSH agent 用</a> <a href="infisical-compat.html">兼容 infisical</a> <a href="security-model.html">安全模型</a> <a href="roadmap.html">路线图</a></nav>
 </header>
 <div class="layout">
   <aside class="side">
     <h2>文档</h2>
-    <ul class="docnav"><li><a href="getting-started.html">开始用</a></li><li><a href="cli.html" aria-current="page">命令</a></li><li><a href="ssh-agent.html">当 SSH agent 用</a></li><li><a href="infisical-compat.html">兼容 infisical</a></li><li><a href="security-model.html">安全模型</a></li><li><a href="roadmap.html">路线图</a></li></ul>
+    <ul class="docnav"><li><a href="getting-started.html">开始用</a></li><li><a href="cli.html" aria-current="page">命令</a></li><li><a href="backup.html">备份与恢复</a></li><li><a href="ssh-agent.html">当 SSH agent 用</a></li><li><a href="infisical-compat.html">兼容 infisical</a></li><li><a href="security-model.html">安全模型</a></li><li><a href="roadmap.html">路线图</a></li></ul>
         <h2>本页</h2>
-    <ul class="toc"><li><a href="#全局约定">全局约定</a></li><li><a href="#建库与看状态">建库与看状态</a></li><li><a href="#项目">项目</a></li><li><a href="#存">存</a></li><li><a href="#看与取">看与取</a></li><li><a href="#ssh-私钥">SSH 私钥</a></li><li><a href="#常驻-agent">常驻 agent</a></li><li><a href="#审计">审计</a></li><li><a href="#还没实现的命令">还没实现的命令</a></li></ul>
+    <ul class="toc"><li><a href="#全局约定">全局约定</a></li><li><a href="#建库与看状态">建库与看状态</a></li><li><a href="#项目">项目</a></li><li><a href="#存">存</a></li><li><a href="#看与取">看与取</a></li><li><a href="#ssh-私钥">SSH 私钥</a></li><li><a href="#常驻-agent">常驻 agent</a></li><li><a href="#备份与恢复">备份与恢复</a></li><li><a href="#审计">审计</a></li><li><a href="#还没实现的命令">还没实现的命令</a></li></ul>
   </aside>
   <main>
     <article><h1 id="cli-参考">CLI 参考</h1>
@@ -75,13 +75,20 @@ export INFISICAL_TOKEN=eyJhbGciOi…</code></pre>
 <p><code>token</code> 打 bearer;<code>--rotate</code> 换新的、老的立刻失效(正在跑的 agent 要重启才认)。bearer 是 JWT 形状但<strong>签名段是随机数</strong>——整串本身就是凭据,claims 不许当可信输入。</p>
 <p><code>agent install</code> 不藏在哪条命令背后偷偷装:必须显式跑。plist 里的程序路径是 realpath 后的绝对路径(launchd 的 cwd 是 <code>/</code>,相对路径永远起不来)。</p>
 <p><code>unlock</code> / <code>lock</code> 管的是"带口令的私钥的签名材料能不能进内存",细节见 <a href="ssh-agent.html">ssh-agent.md</a>。</p>
+<h2 id="备份与恢复">备份与恢复</h2>
+<pre class="term" data-lang="text"><code>keyland backup [--out PATH] [--force] [--cloud] [--keep 14] [--cloud-keep 7]
+               [--from-kek | --gen-passphrase | --passphrase-from-file P | --passphrase-from-env V | --stdin]
+keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
+               [--passphrase-from-file P | --passphrase-from-env V | --stdin]</code></pre>
+<div class="tblwrap"><table><thead><tr><th>参数 / 命令</th><th>行为</th></tr></thead><tbody><tr><td><code>keyland backup</code></td><td>整库快照 → <code>.klb</code>，默认进 <code>&lt;数据目录&gt;/backups/</code>（文件 0600、目录 0700）。口令派生用 PBKDF2-HMAC-SHA512 60 万轮；少于 20 字符、首尾带空白、夹换行的口令直接拒，没有绕过开关</td></tr><tr><td><code>--out PATH</code></td><td>写到你给的路径，不参与 <code>backups/</code> 的排序与保留；文件已存在会拒绝（<code>O_EXCL</code>），<code>--force</code> 才覆盖</td></tr><tr><td><code>--cloud</code></td><td>把默认目录那份拷进 iCloud Drive 的 <code>keyland/</code>；没开 iCloud Drive 只是一句提示，不算失败</td></tr><tr><td><code>--keep 14</code> / <code>--cloud-keep 7</code></td><td>只清 <code>.klb</code>，从最旧的开始删；两个下限都是 1（<code>0</code> 会被拒，防止一把清空）</td></tr><tr><td><code>--from-kek</code></td><td>用本机 KEK 派生密钥，不要口令。<strong>换机器或换 <code>KEYLAND_HOME</code> 都解不开</strong>，只当同机安全网</td></tr><tr><td><code>--gen-passphrase</code></td><td>生成一条去易混字符的口令并<strong>只打印一次</strong></td></tr><tr><td><code>keyland restore FILE</code></td><td>两遍：先把每条校验一遍（库结构版本、项目/环境名、类型、base64、<code>ssh_key</code> 还得能解析且与记录的指纹一致），全对才写库；一条不过就中止，库里一条都不动</td></tr><tr><td><code>--dry-run</code></td><td>只报数字；库不动，<code>backups/</code> 里也不多一份文件</td></tr><tr><td><code>--merge</code>（默认）</td><td>同值记 <code>跳过</code>；不同值记进 <code>冲突</code> 并<strong>保持库里原值</strong>，绝不覆盖</td></tr><tr><td><code>--replace --yes</code></td><td>先删光库里所有条目再按备份重建；没有 <code>--yes</code> 就直接退出码 2</td></tr></tbody></table></div>
+<p>口令一律不进命令行参数（<code>ps</code> 里躺着的口令等于贴在备份文件旁边）。审计里对应 <code>backup</code> / <code>restore</code> 两个动作，<code>DETAIL</code> 只有条数、密钥来源、文件名。真跑过的完整输出、容器字节布局、什么情况下解不开：<a href="backup.html">backup.md</a>。</p>
 <h2 id="审计">审计</h2>
 <pre class="term" data-lang="text"><code>keyland audit [--limit N]     # 默认 50</code></pre>
 <pre class="term" data-lang="text"><code>WHEN                 ACTOR       ACTION  PROJECT  ITEM     KIND     OK  DETAIL
 2026-12-10 09:28:30  cli:uid501  verify  work     id_work  ssh_key  y   指纹一致 SHA256:lYQy…</code></pre>
 <p><code>actor</code> 的取值:<code>cli:uid&lt;N&gt;</code>(短命令)、<code>http:uds</code> / <code>http:tcp</code>(agent 两条面)、<code>ssh-agent</code>(签名请求)。<code>DETAIL</code> 里只允许指纹、长度、dest,永远不写明文值。签名行(<code>agent_sign</code>)只有 <code>ssh</code> 真的请求签名时才出现,<code>ssh-add -l</code> 只列身份不签名。</p>
 <h2 id="还没实现的命令">还没实现的命令</h2>
-<p><code>keyland run</code>(往子进程注入 env)、<code>keyland backup</code> / <code>restore</code>、<code>keyland import …</code>、菜单栏 UI —— 都不存在,现在跑会当成未知子命令报错。计划见 <a href="roadmap.html">roadmap.md</a>。</p></article>
+<p><code>keyland run</code>（往子进程注入 env）、<code>keyland import …</code>、菜单栏 UI —— 都不存在，现在跑会当成未知子命令报错。计划见 <a href="roadmap.html">roadmap.md</a>。</p></article>
     <footer class="pgfoot">
       <p>这一页由 <code>docs/cli.md</code> 生成 · 代码与文档同在
         <a href="https://github.com/mizuka-wu/keyland" rel="noopener">mizuka-wu/keyland</a>。</p>

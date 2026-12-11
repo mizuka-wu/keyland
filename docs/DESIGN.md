@@ -342,3 +342,16 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 两条上游事实补档：`INFISICAL_URL_NO_UPDATE` 对 `secrets-manager projects|environments …` 不生效，会退回 CLI 配置文件里的域名（实测打到上次 spike 的 18080）⇒ 文档要求每条命令显式 `--domain`；`--projectId` 在新版已标 deprecated，推荐 `projects get <slug>`。
 
 审计现状核实：bearer 缺失/错误的 `401` 只有 `agent.log` 一行（`tcp GET /api/v4/secrets → 401 (bearer)`），**不进 `audit` 表**；这条连同 `agent.log` 轮转一起进了 M4。文档另有两处诚实修正：项目不存在时兼容层回的 `error` 码是 `SecretPathNotFound`（严格说不对，CLI 不看该字段）；`docs/security-model.md` 明确写了"防文件外流，不防同 uid 进程"。
+
+**M4-1 已完成**（2026-12-11）：`Backup.swift`（`.klb` 容器：38 字节明文头 + AES-256-GCM、`BackupStore` 负责本地/云端两份落点与保留策略）、`BackupTests`（23 例）、CLI 加 `backup` / `restore`。测试总数 **119 例全绿**（74.9 s）。
+
+定下来的几件事：
+
+1. **整个 38 字节明文头做 AAD**，不是只盖密文。`kdf`、`rounds`、`salt`、`version` 里任何一个被动过都必须认证失败——否则会出现"把轮数改小照样解得开"的静默降级，那是密钥工具最不该有的失败模式。
+2. **头解析必须能单独跑**（`Backup.inspect` / `Backup.parameters(of:)`）。恢复前得先知道 `kdf`/`rounds`/`salt` 才能派生密钥，所以"读头"和"解容器"是两步；第一版把解析写在 `open()` 里，抽出来之后 `restore` 的错误路径才能分句说话。
+3. **两种密钥来源分工明确，不互相冒充**。`kdf=1` 口令（PBKDF2-HMAC-SHA512 60 万轮、随机 salt）能跨机，代价是口令强度就是全部边界，所以策略硬编码：少于 20 字符、首尾带空白、中间夹换行一律拒，**没有绕过开关**。`kdf=2` HKDF(本机 KEK) 不要口令，但 KEK 在钥匙串里的账号是 `kek@<数据目录规范路径>`（按目录分区是有意的），所以换机器、换 `KEYLAND_HOME` 都解不开——它只配当同机安全网，文档里就这么写。
+4. **口令一律不进 `argv`**：`--stdin` / `--passphrase-from-file` / `--passphrase-from-env` / 交互回退，`ps` 里不该躺着口令。`--gen-passphrase` 的口令只打一次。
+5. **恢复是两遍**。第一遍全量校验（库结构版本、项目/环境名合法、`kind` 认识、base64 可解、`ssh_key` 还得能解析且与 `public_hint` 指纹一致），第二遍才写；`--merge` 撞名不覆盖、记冲突，`--replace` 必须 `--yes`，两种模式动手前都先写一份 `pre-restore-*.klb`（`kdf=2`，真验过它解得开）。`--dry-run` 连 pre-restore 都不写，这样"库没动"是真的没动。
+6. `Backup.saltSize` / `keySize` / `headerSize` 提到 `public`——它们是格式的一部分，CLI 在另一个模块，拼错误信息要用。`maxPositional` 给 `backup` 记 0，多余位置参数必须报错而不是被吞。
+
+已知限制（写进 `docs/backup.md`）：`rotation_due_at` 随备份写出但恢复时落不回（`Vault.addItem` 不收这个字段，库里那列一直空着）；备份不含 `audit` 与 `item_history`；不压缩不增量；iCloud 那份是普通拷贝，靠容器里的口令撑强度，读回要先 `startDownloadingUbiquitousItem` 再轮询（macOS 27 上被"优化存储"腾掉的文件是占位，直接解会撞认证失败）。

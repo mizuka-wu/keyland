@@ -247,6 +247,12 @@ keyland — macOS 原生 SSH 密钥 / token 保管器（M3）
                     (--passphrase-from-env V | --passphrase-from-file P | --stdin | 交互输入)
                                                  有口令的 ssh key 得先解锁，agent 才会把它列给 ssh
   keyland lock NAME [--project SLUG] [--env ENV]  立刻收回内存里的签名材料
+  keyland backup [--out PATH] [--force] [--cloud] [--keep 14] [--cloud-keep 7]
+                    [--from-kek | --gen-passphrase | --passphrase-from-file P | --stdin]
+                                                 整库加密备份成 .klb;口令走 PBKDF2-HMAC-SHA512 60 万轮
+  keyland restore FILE [--merge | --replace] [--dry-run] [--yes]
+                    [--passphrase-from-file P | --stdin]
+                                                 从 .klb 恢复;先全量校验再写库,动手前自己留一份 pre-restore
 
 当 OpenSSH 的 agent 用（库里 kind=ssh_key 的 ed25519 条目）：
   keyland serve &                                 # 或 keyland agent install
@@ -293,7 +299,7 @@ let projectSlug = args.flag("project") ?? "default"
 /// 子命令都在这下面跑；顶层兜住抛出的错误，别把 Swift 的 fatal error 甩给用户看。
 func dispatch() throws {
     // 多余的位置参数不该被静悄悄忽略：`add ssh X` 会默默存出一个名叫 "ssh" 的条目。
-    let maxPositional = ["export": 2, "verify": 2, "project": 2][command] ?? 1
+    let maxPositional = ["export": 2, "verify": 2, "project": 2, "backup": 0][command] ?? 1
     if args.positional.count > maxPositional {
         fail("\(command) 最多 \(maxPositional) 个位置参数，多出来的是「\(args.positional[maxPositional])」（名字用位置参数，其余走 --kind/--name/--value-from-*）")
     }
@@ -715,6 +721,125 @@ func dispatch() throws {
                          r.ok ? "y" : "n", r.detail ?? "-"])
         }
         out(columnar(rows))
+
+    case "backup":
+        let vault = openVault()
+        let store = BackupStore(paths: paths, installTag: vault.installId ?? "")
+        // 口令一律不进 argv:ps 里躺着的口令等于写在备份文件旁边
+        let useKEK = args.bool("from-kek")
+        let key: Data
+        let salt: Data?
+        let rounds: UInt32
+        var shown: String? // 只有 --gen-passphrase 才会把口令打出来一次
+        if useKEK {
+            key = Backup.deriveKey(kek: try vault.kek())
+            salt = nil
+            rounds = 0
+        } else {
+            let phrase: String
+            if args.bool("gen-passphrase") {
+                phrase = Backup.generatePassphrase()
+                shown = phrase
+            } else {
+                phrase = readSecretFromArgs(args, noun: "passphrase")
+                if let why = Backup.passphraseProblem(phrase) { fail(why) }
+            }
+            // 派生用的 salt 必须就是写进头部那一串,所以在这里生成再交给 seal
+            let s = Util.randomBytes(Backup.saltSize)
+            rounds = Backup.defaultRounds
+            key = Backup.deriveKey(passphrase: phrase, salt: s, rounds: rounds)
+            salt = s
+        }
+        let manifest = try Backup.snapshot(of: vault)
+        if manifest.items.isEmpty { note("库里一条都没有,这份备份是空的") }
+        let bytes = try Backup.seal(manifest, key: key, kdf: useKEK ? .kekHKDF : .pbkdf2SHA512,
+                                    rounds: rounds, salt: salt)
+        let written: URL
+        if let outRaw = args.flag("out") {
+            // 显式 --out 就是"我要这个文件名",不参与 backups/ 的排序与保留
+            let dest = (outRaw as NSString).expandingTildeInPath
+            let fd = open(dest, O_WRONLY | O_CREAT | (args.bool("force") ? O_TRUNC : O_EXCL), mode_t(0o600))
+            guard fd >= 0 else {
+                let why = String(cString: strerror(errno))
+                fail(errno == EEXIST
+                    ? "\(dest) 已存在,不给覆盖(确实要覆盖加 --force;想按时间存就别给 --out)"
+                    : "打开 \(dest) 失败:\(why)")
+            }
+            let n = bytes.withUnsafeBytes { write(fd, $0.baseAddress, bytes.count) }
+            _ = fchmod(fd, mode_t(0o600))
+            close(fd)
+            guard n == bytes.count else { fail("写 \(dest) 不完整(\(n)/\(bytes.count) B)") }
+            written = URL(fileURLWithPath: dest)
+        } else {
+            written = try store.write(bytes, prefix: "keyland")
+        }
+        var lines = ["备份 \(manifest.items.count) 条 → \(written.path)(\(bytes.count) B,0600)"]
+        lines.append(useKEK
+            ? "密钥:本机 KEK 派生(HKDF)—— 换台机器解不开,别把它当异地备份"
+            : "密钥:口令派生 PBKDF2-HMAC-SHA512,\(rounds) 轮")
+        if let p = shown {
+            lines.append("口令(只打这一次,抄进密码管理器):\(p)")
+        } else if !useKEK {
+            lines.append("口令没记在 keyland 里。忘了就谁也解不开这份备份,包括 keyland 自己。")
+        }
+        if args.flag("out") == nil {
+            let keep = Int(args.flag("keep") ?? "14") ?? 14
+            let cloudKeep = Int(args.flag("cloud-keep") ?? "7") ?? 7
+            if args.bool("cloud") {
+                if let cloud = try store.copyToCloud(written, keep: cloudKeep) {
+                    lines.append("也放进 iCloud Drive 了:\(cloud.path)(云端留 \(cloudKeep) 份)")
+                } else {
+                    note("这台机器没有 iCloud Drive 容器,只留了本地那份")
+                }
+            }
+            let gone = try store.prune(keepLocal: keep, keepCloud: cloudKeep)
+            lines.append("本地留 \(keep) 份,这次清掉 \(gone.count) 份最旧的")
+        }
+        vault.recordAudit(actor: "cli:uid\(getuid())", action: AuditAction.backup, project: nil, item: nil, kind: nil,
+                          ok: true,
+                          detail: "\(manifest.items.count) 条 kdf=\(useKEK ? "kek" : "pbkdf2:\(rounds)") file=\(written.lastPathComponent)")
+        out(lines.joined(separator: "\n"))
+
+    case "restore":
+        let raw = args.need(0, "备份文件路径(.klb)")
+        let src = (raw as NSString).expandingTildeInPath
+        guard FileManager.default.fileExists(atPath: src) else { fail("没有这个文件:\(src)") }
+        let vault = openVault()
+        // iCloud 上可能只是个占位,先确保真落到盘上再读
+        do { try BackupStore.ensureDownloaded(URL(fileURLWithPath: src)) } catch let e as KeylandError { fail(e.message) }
+        guard let bytes = FileManager.default.contents(atPath: src) else { fail("读不到 \(src)") }
+        let params: (kdf: BackupKDF, rounds: UInt32, salt: Data)
+        do { params = try Backup.parameters(of: bytes) } catch let e as KeylandError { fail(e.message) }
+        let key: Data
+        if params.kdf == .kekHKDF {
+            key = Backup.deriveKey(kek: try vault.kek())
+        } else {
+            let phrase = readSecretFromArgs(args, noun: "passphrase")
+            key = Backup.deriveKey(passphrase: phrase, salt: params.salt, rounds: params.rounds)
+        }
+        let manifest: BackupManifest
+        do { manifest = try Backup.open(bytes, key: key) } catch let e as KeylandError { fail(e.message) }
+        if manifest.installId != (vault.installId ?? "") {
+            note("这份备份来自另一次装机(install \(manifest.installId.prefix(8))),恢复就是把那边的条目搬进这个库")
+        }
+        let mode: Backup.RestoreMode = args.bool("replace") ? .replace : .merge
+        if mode == .replace, !args.bool("yes") {
+            fail("--replace 会先把库里所有条目删掉再写。想清楚加 --yes;先想看看结果就跑 --dry-run")
+        }
+        let report: Backup.RestoreReport
+        do { report = try Backup.restore(manifest, into: vault, mode: mode, dryRun: args.bool("dry-run")) }
+        catch let e as KeylandError { fail(e.message) }
+        let label = report.dryRun ? "试演(库没动):" : (mode == .replace ? "重建:" : "合并:")
+        var lines = ["\(label)备份 \(manifest.items.count) 条 → 写入 \(report.written),"
+            + "跳过 \(report.skipped),冲突 \(report.conflicts.count)"]
+        if !report.conflicts.isEmpty {
+            lines.append("冲突的这几条库里原有值保持不动(merge 不覆盖):")
+            lines.append(contentsOf: report.conflicts.map { "  \($0)" })
+        }
+        if !report.dryRun {
+            lines.append("动手前给库留了一份:在 \(paths.backupsDir.path) 里找 pre-restore-*.klb")
+        }
+        out(lines.joined(separator: "\n"))
 
     default:
         fail("命令不认识：\(command)（keyland help）")

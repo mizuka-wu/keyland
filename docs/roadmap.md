@@ -10,16 +10,16 @@
 | M1 | `kind=ssh_key`:解析校验 + 导出 + `ssh-add --apple-use-keychain` | `keyland verify ssh` 三方指纹一致;导出权限精确 0600;对真 sshd `ssh -T` 成功 |
 | M2 | Infisical 兼容只读面 + 常驻 agent(TCP+UDS) | 官方 CLI 0.45.19 `secrets-manager run/export(json/dotenv/yaml)`、`secrets get`、`projects get`、`environments get` 全部拿到库里的值 |
 | M3 | 自研 OpenSSH agent(`ssh.sock`,ed25519) | 容器里真 sshd(`PasswordAuthentication no`)认证成功;`~/.ssh` 无私钥落盘;每次签名一行审计;带口令的 key 锁/解锁行为正确 |
-| | 发布前修的 CLI 毛病 | `status` 不再顺手建库;`url --print-env` 真的能被 `eval`;`--expires` 按本机时区算;兼容层认 `slug/<slug>` 寻址 |
+| | 发布前修的 CLI 毛病 | `status` 不再顺手建库；`url --print-env` 真的能被 `eval`；`--expires` 按本机时区算；兼容层认 `slug/<slug>` 寻址 |
+| M4-1 | `.klb` 备份容器 + `keyland backup` / `restore`（口令 PBKDF2-HMAC-SHA512 60 万轮或本机 KEK） | 23 例单测：AAD 整块绑住 `kdf`/`rounds`/`salt`（改一个 bit 就解不开，不会静默降级）、错口令与格式坏是两句不同的话、1 MiB 的值往返、prune 只删最旧的且不动别的文件；端到端真跑：口令备份 → 空库恢复后值一致（含私钥字节全等）、冲突不覆盖本地值、`--replace` 没 `--yes` 就退出码 2、pre-restore 真解得开、`--from-kek` 换目录解不开、`.klb` 与 `vault.db` 里搜不到明文与口令 |
 
-## 在做:M4 —— 备份/恢复、菜单栏 UI、定期 job
+## 在做：M4 —— 菜单栏 UI、定期 job
 
-顺序上先做备份,UI 可以晚一点,但同一个里程碑里一起收尾:
+备份已经落地（上面 M4-1，文档见 [backup.md](backup.md)），剩下三件：
 
-1. **`.klb` 备份容器 + `keyland backup` / `restore`**。PBKDF2-HMAC-SHA512(600k 轮、随机 salt)从口令派生密钥,KEK 不参与 ⇒ 备份自洽、可跨机;恢复要逐条校验(ssh 项推公钥对 `public_hint`),全对才写库,写之前先自动做一份 pre-restore 快照。落地位置含 iCloud Drive(`~/Library/Mobile Documents/com~apple~CloudDocs/keyland/`),macOS 27 上读回要 `startDownloadingUbiquitousItem` + 轮询下载状态。
-2. **菜单栏 UI**。列表/搜索/复制(剪贴板 N 秒后清,且只在内容仍是自己时清)/到期显示。逻辑放可测的 view-model,`NSStatusItem` 只做绑定。
-3. **定期 job**。`jobs` 表 + 30 s tick,`UPDATE ... WHERE status='pending'` 的受影响行数当锁;先跑定期备份与保留策略(本地 14 份、云端 7 份),到期提醒留给 M5。
-4. 审计补认证失败(`401`)条目;`agent.log` 加轮转(现在会长大)。
+1. **菜单栏 UI**。列表/搜索/复制（剪贴板 N 秒后清，且只在内容仍是自己时清）/到期显示。逻辑放可测的 view-model，`NSStatusItem` 只做绑定。
+2. **定期 job**。`jobs` 表 + 30 s tick，`UPDATE ... WHERE status='pending'` 的受影响行数当锁；先跑定期备份与保留策略（本地 14 份、云端 7 份 —— 备份与清理的能力已经齐了，缺的只是"到点自己跑"），到期提醒留给 M5。
+3. 审计补认证失败（`401`）条目；`agent.log` 加轮转（现在会长大）。
 
 ## 然后:M5 —— token 特性
 
