@@ -346,6 +346,8 @@ M3 验收（真跑过。OrbStack 里 `alpine + openssh` 的 sshd 听 `127.0.0.1:
 
 **M4-1 已完成**（2026-12-11）：`Backup.swift`（`.klb` 容器：38 字节明文头 + AES-256-GCM、`BackupStore` 负责本地/云端两份落点与保留策略）、`BackupTests`（23 例）、CLI 加 `backup` / `restore`。测试总数 **119 例全绿**（74.9 s）。
 
+**M4-2 已完成**（2026-12-11）：恢复口令托管（`Recovery.swift`，§4 已记）。备份派生出口令就顺手写进钥匙串 `com.keyland.recovery`，`restore` 取值顺序 = 显式输入 > 托管条目 > 交互问，并且会说明用了谁；`keyland recovery [ls|show NAME|rm NAME]` 查看与删除；`--no-keychain` / `--icloud-sync` 两端可控。顺手补上 `restore` 一直漏记的审计行（`key=stored:NAME|provided|kek`）并新增 `recovery` 动作。测试总数 **126 例全绿**（75.4 s，新增 `RecoveryTests` 7 例）。
+
 定下来的几件事：
 
 1. **整个 38 字节明文头做 AAD**，不是只盖密文。`kdf`、`rounds`、`salt`、`version` 里任何一个被动过都必须认证失败——否则会出现"把轮数改小照样解得开"的静默降级，那是密钥工具最不该有的失败模式。
